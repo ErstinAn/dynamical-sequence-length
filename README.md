@@ -32,7 +32,7 @@ See the [target-server checks](docs/codebase_kick_off/getting_started.md#check-t
 `configs/smoke.yaml` defines the eight-step smoke with global batch size 256 and 15,728,640 nominal tokens.
 Measure microbatches on the allocated GPU before execution.
 
-Use the [experiment launch prompt](docs/sl_schedule_docs/experiment_launch_prompt.md) with the agreed formal specification.
+For formal training, use the [dense launch prompt](docs/sl_schedule_docs/Dec_3_sl_schedule/optimal_sl_schedule_dense_val_aligned/Nov25_dense_experiment_launch_prompt.md) or the [MoE launch prompt](docs/sl_schedule_docs/Dec_3_sl_schedule/optimal_sl_schedule_moe_val_aligned/finewebedu_experiment_launch_prompt.md) with the corresponding experiment specification.
 
 Training counts `global_batch_size * sequence_length` nominal tokens at each optimizer step.
 Keep the existing `global_avg_loss`, `global_max_loss`, and validation loss metrics.
