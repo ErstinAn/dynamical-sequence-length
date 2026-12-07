@@ -2,7 +2,7 @@
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch.distributed as dist
@@ -11,13 +11,19 @@ from torchtitan.components.lr_scheduler import LRSchedulersContainer
 from torchtitan.config import DebugConfig, TrainingConfig
 from torchtitan.distributed.activation_checkpoint import SelectiveAC
 from torchtitan.models.llama3 import model_registry
+from torchtitan.tools.logging import logger
 
 from torchtitan_dynamic_seq_len.data.fixed_validation import FixedBudgetValidator
 from torchtitan_dynamic_seq_len.data.long_documents import LongDocumentBatchDataLoader
 from torchtitan_dynamic_seq_len.dynamic_seq_bs.trainer import DynamicSeqBSTrainer
 from torchtitan_dynamic_seq_len.optimizer import ExperimentOptimizers
 from torchtitan_dynamic_seq_len.token_metrics import TokenMetricsProcessor
-from torchtitan_dynamic_seq_len.token_progress import TokenCheckpointManager, TokenPlan
+from torchtitan_dynamic_seq_len.token_progress import (
+    TokenCheckpointManager,
+    TokenPlan,
+    progress_increment,
+    validate_progress_mode,
+)
 
 DATASET_SHA256 = "4bf6946f7b7f7cbad0799746519baaa9ef2518f974d2239a8df2f184db004806"
 VALIDATION_SHA256 = "eb2faf62a36e324d07e08da73170e1268182cdfea1f38352362b86232f47155b"
@@ -42,18 +48,19 @@ class ExperimentValidator(FixedBudgetValidator):
             dist.broadcast_object_list(completed, src=0, group=self._dp_group)
         if completed[0]:
             return
+        unit = "tokens" if milestone.flops is None else "flops"
         self.validate(
             model_parts,
             milestone.step,
             extra_metrics={
                 "validation_metrics/index": milestone.index,
-                "validation_metrics/target_tokens": milestone.threshold,
+                f"validation_metrics/target_{unit}": milestone.threshold,
                 "validation_metrics/completed_updates": milestone.step,
             },
         )
         if self.dp_rank == 0:
             path.parent.mkdir(parents=True, exist_ok=True)
-            receipt = {**asdict(milestone), **self.last_result}
+            receipt = {**milestone.record(), **self.last_result}
             temporary = path.with_suffix(".tmp")
             temporary.write_text(json.dumps(receipt, indent=2) + "\n")
             temporary.replace(path)
@@ -63,7 +70,29 @@ class SequenceExperimentTrainer(DynamicSeqBSTrainer):
     @dataclass(kw_only=True, slots=True)
     class Config(DynamicSeqBSTrainer.Config):
         token_budget: int = 0
+        """Budget in nominal tokens. Use it only in tokens mode."""
+        progress_mode: str = "tokens"
+        """Progress measure: "tokens" or "flops". It sets the budget unit, the
+        checkpoint and validation steps, and the W&B x-axis of train and val loss."""
+        flops_budget: int = 0
+        """Budget in FLOPs. Use it only in FLOPs mode."""
+        flops_c1: int = 1
+        flops_c2: int = 0
+        """One step adds global_batch * (flops_c1 * seq_len + flops_c2 * seq_len**2).
+        Tokens mode requires (1, 0). FLOPs mode requires flops_c1 >= 0 and flops_c2 > 0."""
         smoke_test: bool = False
+
+        def validate_progress(self):
+            validate_progress_mode(self.progress_mode, self.flops_c1, self.flops_c2)
+            if self.progress_mode == "tokens" and self.flops_budget:
+                raise ValueError("Tokens mode uses token_budget. Set flops_budget to zero.")
+            if self.progress_mode == "flops":
+                if self.token_budget:
+                    raise ValueError("FLOPs mode uses flops_budget. Set token_budget to zero.")
+                if self.smoke_test:
+                    raise ValueError("The smoke test supports tokens mode only.")
+            # The trainer owns the axis. The metrics config follows the mode.
+            self.metrics.x_axis = "n_flops_seen" if self.progress_mode == "flops" else "n_tokens_seen"
 
         def validate_dynamic(self):
             if (not self.validator.enable or self.validator.eval_seq_len != 16384
@@ -77,6 +106,7 @@ class SequenceExperimentTrainer(DynamicSeqBSTrainer):
             if not isinstance(self.checkpoint, TokenCheckpointManager.Config):
                 raise ValueError("The main experiment requires ten token checkpoint milestones.")
             self.checkpoint.validate_policy()
+            self.validate_progress()
             lengths = super(SequenceExperimentTrainer.Config, self).validate_dynamic()
             self.build_token_plan(lengths)
             return lengths
@@ -94,11 +124,19 @@ class SequenceExperimentTrainer(DynamicSeqBSTrainer):
                 if global_batch != 256 or any(batches.value_for_step(s) != global_batch for s in range(1, 9)):
                     raise ValueError("Each smoke update requires a global batch size of 256.")
                 return TokenPlan.smoke((global_batch * length for length in actual_lengths), self.token_budget)
+            shapes = [(batches.value_for_step(step), lengths.length_for_step(step))
+                      for step in range(1, self.training.steps + 1)]
+            tokens = [progress_increment(batch, length) for batch, length in shapes]
+            if self.progress_mode == "tokens":
+                return TokenPlan.build(tokens, self.token_budget,
+                                       validation_intervals=self.validator.token_intervals)
+            c1, c2 = self.flops_c1, self.flops_c2
             return TokenPlan.build(
-                (lengths.length_for_step(step) * batches.value_for_step(step)
-                 for step in range(1, self.training.steps + 1)),
-                self.token_budget,
+                [progress_increment(batch, length, c1, c2) for batch, length in shapes],
+                self.flops_budget,
                 validation_intervals=self.validator.token_intervals,
+                token_increments=tokens,
+                coefficients=(c1, c2),
             )
 
     def __init__(self, config):
@@ -108,9 +146,21 @@ class SequenceExperimentTrainer(DynamicSeqBSTrainer):
         self.smoke_stop_after = int(os.environ.get("DYNAMIC_SEQ_LEN_SMOKE_STOP_AFTER", "0"))
         if self.smoke_stop_after and (not config.smoke_test or self.smoke_stop_after not in (2, 4, 6)):
             raise ValueError("Controlled smoke interruption requires a checkpoint at step 2, 4, or 6.")
+        if self.token_plan.unit == "flops":
+            c1, c2 = self.token_plan.coefficients
+            logger.warning(
+                "progress_mode=flops: budget, checkpoints, validation steps, and the W&B x-axis "
+                "of train and val loss use n_flops_seen = sum of global_batch * "
+                f"({c1} * seq_len + {c2} * seq_len**2). flops_budget={self.token_plan.budget}. "
+                "n_tokens_seen is still logged.")
         super().__init__(config)
         if self.validator.artifact.manifest_sha256 != VALIDATION_SHA256:
             raise ValueError("Validation windows differ from the fixed 936-window artifact.")
+        self._attach_progress_metrics()
+
+    def _attach_progress_metrics(self):
+        if self.token_plan.unit == "flops":
+            self.metrics_processor.flops_for_tokens = self.token_plan.progress_for_tokens
         self.metrics_processor.set_training_tokens(self.nominal_tokens_seen)
 
     @property
@@ -127,7 +177,7 @@ class SequenceExperimentTrainer(DynamicSeqBSTrainer):
             )
         try:
             result = super().train_step(data_iterator)
-            if self.nominal_tokens_seen != self.token_plan.cumulative[self.step]:
+            if self.nominal_tokens_seen != self.token_plan.tokens[self.step]:
                 raise RuntimeError("Training token count differs from the scheduled prefix.")
         finally:
             self.metrics_processor.set_training_tokens(self.nominal_tokens_seen)
@@ -137,28 +187,43 @@ class SequenceExperimentTrainer(DynamicSeqBSTrainer):
             )
         return result
 
+    def _progress_state(self, tokens):
+        plan = self.token_plan
+        flops = plan.unit == "flops"
+        state = {"token_budget": 0 if flops else plan.budget,
+                 "checkpoint_steps": [item.step for item in plan.milestones],
+                 "nominal_tokens_seen": tokens}
+        if flops:
+            # Tokens mode keeps the original checkpoint keys.
+            state.update(progress_mode="flops", flops_budget=plan.budget,
+                         flops_coefficients=list(plan.coefficients),
+                         n_flops_seen=plan.progress_for_tokens(tokens))
+        return state
+
     def state_dict(self):
-        return {**super().state_dict(), "token_budget": self.token_plan.budget,
-                "checkpoint_steps": [item.step for item in self.token_plan.milestones],
-                "nominal_tokens_seen": self.nominal_tokens_seen}
+        return {**super().state_dict(), **self._progress_state(self.nominal_tokens_seen)}
 
     def load_state_dict(self, state_dict):
         step = state_dict["step"]
-        if (state_dict.get("token_budget") != self.token_plan.budget
-                or state_dict.get("checkpoint_steps") != [item.step for item in self.token_plan.milestones]
-                or not 0 <= step < len(self.token_plan.cumulative)
-                or state_dict.get("nominal_tokens_seen") != self.token_plan.cumulative[step]
-                or state_dict["ntokens_seen"] * self.parallel_dims.dp_replicate
-                != state_dict.get("nominal_tokens_seen")):
-            raise ValueError("Checkpoint token budget or cumulative count differs from this run.")
+        plan = self.token_plan
+        valid = (0 <= step < len(plan.cumulative)
+                 and state_dict.get("progress_mode", "tokens") == plan.unit
+                 and state_dict["ntokens_seen"] * self.parallel_dims.dp_replicate
+                 == state_dict.get("nominal_tokens_seen"))
+        if valid:
+            expected = self._progress_state(plan.tokens[step])
+            valid = all(state_dict.get(key) == value for key, value in expected.items())
+        if not valid:
+            raise ValueError("Checkpoint progress budget or cumulative count differs from this run.")
         super().load_state_dict(state_dict)
-        self.metrics_processor.set_training_tokens(self.nominal_tokens_seen)
+        self._attach_progress_metrics()
 
     def train(self):
         super().train()
         stopped = getattr(self, "smoke_stop_after", 0)
-        if self.nominal_tokens_seen < self.token_plan.budget and not (stopped and self.step == stopped):
-            raise RuntimeError("Training stopped before the token budget. Check data exhaustion.")
+        progress = self.token_plan.progress_for_tokens(self.nominal_tokens_seen)
+        if progress < self.token_plan.budget and not (stopped and self.step == stopped):
+            raise RuntimeError("Training stopped before the budget. Check data exhaustion.")
 
     def should_continue_training(self):
         stop = getattr(self, "smoke_stop_after", 0)

@@ -34,7 +34,7 @@ def main_preflight(config, arguments, nproc):
     from torchtitan.config import ConfigManager
     from torchtitan_dynamic_seq_len.run_config import wandb_entity
 
-    required = ("token_budget", "training.steps", "training.seq_len",
+    required = ("training.steps", "training.seq_len",
                 "training.global_batch_size", "training.local_batch_size",
                 "seq_len_scheduler.kind", "batch_size_scheduler.kind",
                 "microbatch_scheduler.kind", "optimizer.learning_rate",
@@ -42,6 +42,11 @@ def main_preflight(config, arguments, nproc):
                 "lr_scheduler.min_lr_factor")
     explicit = set(config.get("fixed", {})) | set(config.get("sweep", {}))
     missing = sorted(set(required) - explicit)
+    # Tokens mode needs token_budget. FLOPs mode needs flops_budget, flops_c1, and flops_c2.
+    if config.get("fixed", {}).get("progress_mode", "tokens") == "flops":
+        missing.extend(sorted({"flops_budget", "flops_c1", "flops_c2"} - explicit))
+    elif "token_budget" not in explicit:
+        missing.append("token_budget")
     if not ({"validator.freq", "validator.token_intervals"} & explicit):
         missing.append("validator.freq or validator.token_intervals")
     if missing:
