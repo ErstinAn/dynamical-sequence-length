@@ -1,6 +1,6 @@
 # FLOPs progress axis: change summary and merge guide
 
-Branch: `collab/flops-progress-axis` (based on `main` at `bf0fd29`).
+On `main` since commit `11e5acb` (parent `bf0fd29`). Merge `origin/main` into your branch to get it.
 
 ## What changed
 
@@ -76,7 +76,7 @@ Read these areas carefully if your branch changes validation or metrics. For exa
 git fetch origin
 git switch <your-branch>
 git stash            # only if you have uncommitted work
-git merge origin/collab/flops-progress-axis
+git merge origin/main
 # resolve conflicts as described above
 git stash pop        # if you stashed
 ```
@@ -92,7 +92,7 @@ python -m unittest tests.test_token_progress           # main tests for this cha
 python -m unittest discover -s tests -t .              # full suite
 ```
 
-Expected result on the branch: the full suite gives `Ran 76 tests ... OK (skipped=1)`. Your branch can add more tests.
+Expected result at `11e5acb`: the full suite gives `Ran 76 tests ... OK (skipped=1)`. Your branch can add more tests.
 
 After the merge, check these points:
 
