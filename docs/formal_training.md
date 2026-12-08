@@ -5,7 +5,7 @@ Smoke and each formal run use one node with eight H200 GPUs by default.
 Work from the repository root with the same Python environment.
 Keep the tracked code and configuration files unchanged.
 
-Use the [experiment launch prompt](sl_schedule_docs/experiment_launch_prompt.md) with the agreed experiment document.
+Use a launch prompt from [`sl_schedule_docs/Dec_6_sl_schedule`](sl_schedule_docs/Dec_6_sl_schedule) with the agreed experiment document.
 Do not submit a formal run from the smoke settings.
 
 Store generated configurations in `local/generated_configs/`.

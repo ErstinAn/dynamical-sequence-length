@@ -2,7 +2,7 @@
 
 Use the [experiment launch prompt](Nov25_dense_experiment_launch_prompt.md) with this specification after the target server passes smoke.
 
-This specification sweeps the **fixed training sequence length** of the dense **Llama 3 1B** model under the `warmup5_linear95_lr-constant-bs` learning-rate schedule at the peak LR `4e-3`. It trains three settings, `fixed_2048`, `fixed_8192`, and `fixed_32768`, each with one length for the whole run. Model, data, token budget, global batch, LR schedule, and validation rule are those of the finished validation-aligned run `fixed_4096-warmup_lineardecay_lr-cons_bs-lr_4e-3`, which is the 4096 point of the sweep and **is not trained again**.
+This specification sweeps the **fixed training sequence length** of the dense **Llama 3 1B** model under the `warmup5_linear95_lr-constant-bs` learning-rate schedule. It trains three settings, `fixed_2048`, `fixed_8192`, and `fixed_32768`, each with one length for the whole run. `fixed_8192` and `fixed_32768` use the peak LR `4e-3`; `fixed_2048` uses `1e-3` (section "Learning rate"). Model, data, token budget, global batch, LR schedule, and validation rule are those of the finished validation-aligned run `fixed_4096-warmup_lineardecay_lr-cons_bs-lr_4e-3`, which is the 4096 point of the sweep and **is not trained again**.
 
 Two settings go beyond the reference run and need the launcher's confirmation before `fixed_32768` is prepared: length 32768 exceeds the model's RoPE `max_seq_len = 16384`, which must be raised to 32768 (section "Model"), and validation at 32768 is longer than the packed validation sequences (section "Evaluation and output").
 
@@ -22,11 +22,12 @@ reference_run:
 Read it with `wandb.Api().run("dynamic_seq_length/Llama3-1B-20B_Fineweb-edu_val-sl-aligned/cbd3c61ecba24c3f835a899f07110e87").config`. It ran `T = 19200` updates at length 4096 (`seq_len_scheduler.kind = constant`, `seq_len_scheduler.length = 4096`), peak LR `4e-3`, 960 warmup updates, `decay_ratio = 0.95`, `min_lr_factor = 0`, `m = 8` (`microbatch_scheduler.batch_size = 8`), `A = 4`, activation checkpointing off, and validation with `validator.length_mode = both` (training-aligned and fixed 16384). It finished at `n_tokens_seen = 20,132,659,200`. Take the 1B Llama 3 model, initialization, dataset, tokenizer, validation data and settings, optimizer (AdamW, betas, weight decay, gradient clipping), precision, process layout, seeds, and runtime settings from it. Change only these settings:
 
 - update count `training.steps`, the constant sequence length (`seq_len_scheduler.length`), and LR warmup length for each `T` (section "Run settings");
+- the peak LR of `fixed_2048` (`1e-3`; section "Learning rate");
 - micro-batch size and accumulation for each length (section "Micro-batch size and throughput");
 - for `fixed_32768` only: the length limits that must hold 32768 (`training.seq_len`, the RoPE `max_seq_len`; section "Model"), and the validation length handling (section "Evaluation and output");
 - W&B run name and output folder.
 
-Keep all other settings the same across runs, including `optimizer.learning_rate = 4e-3`, `validator.token_intervals = 50`, and `validator.length_mode = both`. Before generating configs, list every field you changed relative to the reference run.
+Keep all other settings the same across runs, including `validator.token_intervals = 50` and `validator.length_mode = both`. `optimizer.learning_rate` is the run's LR (section "Learning rate"). Before generating configs, list every field you changed relative to the reference run.
 
 **The W&B reference run is the authority** for the model, initialization, dataset, tokenizer, validation data, optimizer, and precision. If the smoke config on the target server, the launch prompt, or any local default gives a different value, use the W&B value and report the difference. Take only the environment, job file, Slurm settings, shared storage path, and W&B credentials from the smoke record. The W&B config is a resolved record (it contains object representations such as `<function ...>` and sharding reprs); map each field to the repository's YAML format instead of copying it verbatim.
 
@@ -91,7 +92,7 @@ Get all other training settings from the reference config.
 | `max_concurrent_runs` | `null` | Optional limit across this batch. Omitted or null means no user limit. |
 | `wandb_entity` | **dynamic_seq_length** | Confirmed W&B entity for the formal runs. |
 | `wandb_project` | **Llama3-1B-20B_Fineweb-edu_val-sl-aligned** | Formal W&B project, the same as the reference run. |
-| `wandb_run_name` | **{sl}-warmup_lineardecay_lr-cons_bs-lr_{x}** | Replace `{sl}` with the schedule ID and `{x}` with `4e-3`. |
+| `wandb_run_name` | **{sl}-warmup_lineardecay_lr-cons_bs-lr_{x}** | Replace `{sl}` with the schedule ID and `{x}` with the run's LR (section "Learning rate"). |
 
 To limit the batch, replace `null` with a positive integer. For example, `2` allows two runs to train at once.
 Pending jobs do not count toward this limit. Slurm site limits still apply.
@@ -115,15 +116,19 @@ Every run uses a global batch size of **256 sequences per optimizer update** and
 
 Use 5% linear warmup to the **peak learning rate**, then 95% linear decay to zero, as in the reference run (`lr_scheduler.decay_type = linear`, `decay_ratio = 0.95`, `min_lr_factor = 0`). Set `lr_scheduler.warmup_steps` to `W` of the run's own `T` (table above).
 
+This specification gives one LR per schedule instead of a grid:
+
 ```yaml
-lr_grid: [4e-3]
+lr_per_schedule: {fixed_2048: 1e-3, fixed_8192: 4e-3, fixed_32768: 4e-3}
 ```
 
-Use **seed 42** for every run. This gives **3 runs** in this specification. Set `optimizer.learning_rate = 4e-3`. Do not add or remove learning rates; the single-LR option of the launch prompt does not apply to this specification.
+`fixed_2048` uses `1e-3` because short sequences at peak LR `4e-3` diverged in this project: `staged_5` with linear decay and with WSD at `4e-3` diverged near the end of warmup while training at lengths 2112 to 2688, whereas `fixed_4096` at `4e-3` finished normally. `fixed_4096` at `1e-3` (`91ecd134`, finished) is the comparison run for `fixed_2048`. If a run diverges (training loss rising for several hundred updates, gradient norm growing by an order of magnitude, or non-finite loss), stop it and report it; do not restart it with another LR on your own.
+
+Use **seed 42** for every run. This gives **3 runs** in this specification. Set `optimizer.learning_rate` to the run's LR. Do not add or remove learning rates.
 
 | Schedule ID | LR | W&B run name |
 |---|---|---|
-| `fixed_2048` | 4e-3 | `fixed_2048-warmup_lineardecay_lr-cons_bs-lr_4e-3` |
+| `fixed_2048` | 1e-3 | `fixed_2048-warmup_lineardecay_lr-cons_bs-lr_1e-3` |
 | `fixed_8192` | 4e-3 | `fixed_8192-warmup_lineardecay_lr-cons_bs-lr_4e-3` |
 | `fixed_32768` | 4e-3 | `fixed_32768-warmup_lineardecay_lr-cons_bs-lr_4e-3` |
 | `fixed_4096` (reference, not trained) | 4e-3 | `fixed_4096-warmup_lineardecay_lr-cons_bs-lr_4e-3` ([`cbd3c61e`](https://wandb.ai/dynamic_seq_length/Llama3-1B-20B_Fineweb-edu_val-sl-aligned/runs/cbd3c61ecba24c3f835a899f07110e87), finished) |
@@ -142,20 +147,20 @@ Every update `0 <= u < T` of a run uses the run's single length `L`. Keep the sa
 
 **Keep activation checkpointing off** in every run, as in the reference run. Keep the reference parallelism: `D = 8` data-parallel replicas (`parallelism.data_parallel_replicate_degree = 8`, `data_parallel_shard_degree = 1`), no tensor, pipeline, or context parallelism. Keep `D * m * A = 256`, so `m * A = 32`, where `m` is sequences per micro-batch on each GPU and `A` is gradient accumulation steps per optimizer update.
 
-The reference run used `m = 8`, `A = 4` at 4096 (32,768 tokens per GPU micro-batch), with peak memory 69.0 GiB active and 78.5 GiB reserved (about 56% of the GPU) and 51,100 tokens per second. The starting values below keep the same 32,768 tokens per GPU micro-batch:
+The reference run used `m = 8`, `A = 4` at 4096 (32,768 tokens per GPU micro-batch), with 51,100 tokens per second. Other finished runs of this project used up to 6656 × 8 = 53,248 tokens per GPU micro-batch without running out of memory, with peak reserved memory up to about 98%. Each length uses the largest `m` whose micro-batch stays within that amount:
 
-| Sequence length | Used by | Starting `m` | `A` | Tokens per GPU micro-batch | Next larger `m` to test |
-|---|---|---:|---:|---:|---:|
-| 2048 | `fixed_2048` | 16 | 2 | 32,768 | 32 (`A = 1`) |
-| 8192 | `fixed_8192` | 4 | 8 | 32,768 | 8 (`A = 4`) |
-| 32768 | `fixed_32768` | 1 | 32 | 32,768 | 2 (`A = 16`) |
+| Sequence length | Used by | `m` | `A` | Tokens per GPU micro-batch |
+|---|---|---:|---:|---:|
+| 2048 | `fixed_2048` | 16 | 2 | 32,768 |
+| 8192 | `fixed_8192` | 4 | 8 | 32,768 |
+| 32768 | `fixed_32768` | 1 | 32 | 32,768 |
 
-1. Test each length with complete optimizer updates, including optimizer-state allocation and **one validation pass in the reference `length_mode = both`** (at the training length and at 16384). Measure peak memory and input tokens per second over at least 20 updates after startup.
-2. Test the starting `m` and the next larger `m`. Select the faster one whose peak reserved memory stays at most about 90% of GPU memory. If the starting value runs out of memory, halve `m`. If `fixed_32768` does not fit at `m = 1`, stop and report it; do not turn on activation checkpointing or change the parallelism without the user's permission.
+1. Use these values directly; do not run a micro-batch search. Peak reserved memory above 90% of the GPU is acceptable, as in the finished runs.
+2. Check each length once with a few complete optimizer updates, including optimizer-state allocation and **one validation pass in the reference `length_mode = both`** (at the training length and at 16384). Record peak memory and tokens per second. Only if a length runs out of memory, halve its `m` and report it. If `fixed_32768` does not fit at `m = 1`, stop and report it; do not turn on activation checkpointing or change the parallelism without the user's permission.
 3. Write `m` and `A` into the generated config (`microbatch_scheduler.kind = constant`, `microbatch_scheduler.batch_size = m`, and `training.local_batch_size = m`, as in the reference run, where both are 8).
 4. Normalize gradients for the full global batch of 256 sequences. Do not apply the accumulation divisor twice. Do not change the global batch size to fit memory.
 
-Keep every other runtime setting exactly as in the reference run, including `dataloader.num_workers`, `pin_memory`, `prefetch_factor`, `compile.enable = false`, `optimizer.implementation`, `metrics.log_freq`, and the parallelism settings. Record every tested `m` with its peak memory and tokens per second (or out-of-memory), the validation time at each length, and the estimated wall-clock time of each run, and report them to the user before starting formal runs.
+Keep every other runtime setting exactly as in the reference run, including `dataloader.num_workers`, `pin_memory`, `prefetch_factor`, `compile.enable = false`, `optimizer.implementation`, `metrics.log_freq`, and the parallelism settings. Record the peak memory and tokens per second at each length, the validation time at each length, and the estimated wall-clock time of each run, and report them to the user before starting formal runs.
 
 ## Restart
 
@@ -175,7 +180,7 @@ T * L * 256 == 20_132_659_200
 # 38400 * 2048 * 256 == 9600 * 8192 * 256 == 2400 * 32768 * 256 == 20_132_659_200
 ```
 
-- The LR rises linearly over the first `W` updates to `4e-3` and decays linearly to zero at update `T` (table in section "Run settings").
+- The LR rises linearly over the first `W` updates to the run's peak LR and decays linearly to zero at update `T` (table in section "Run settings").
 - All 51 validations use the lengths in section "Evaluation and output".
 
 Check the update and token counts during training.

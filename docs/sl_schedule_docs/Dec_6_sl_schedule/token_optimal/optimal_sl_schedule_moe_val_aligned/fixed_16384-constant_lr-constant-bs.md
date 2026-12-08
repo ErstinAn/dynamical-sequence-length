@@ -1,4 +1,4 @@
-# qwen3_a1b-5stages-constant_lr-constant-bs
+# qwen3_a1b-fixed_16384-constant_lr-constant-bs
 
 Use the [experiment launch prompt](finewebedu_experiment_launch_prompt.md) with this specification after the target server passes smoke.
 
@@ -31,7 +31,7 @@ Read it with `wandb.Api().run("dynamic_seq_length/QWEN3-A1B-20B_Fineweb-edu_val-
 
 - update count `steps = 4800`, and the sequence-length schedule (fixed 16384 instead of `staged_5`); the LR stays constant;
 - learning rate (grid below);
-- micro-batch schedule (one length, so one micro-batch setting), and the memory settings of section "Micro-batch size, memory, and throughput";
+- micro-batch schedule (one length, so one micro-batch setting; section "Micro-batch size, memory, and throughput");
 - removal of `validator.freq` (validation by `validator.token_intervals = 50`, as in the launch prompt);
 - validation sequence length: 16384 at every validation (training-aligned; section "Evaluation and output");
 - W&B project, run name, and output folder.
@@ -40,7 +40,7 @@ Before generating configs, list every field you changed relative to the referenc
 
 **The W&B reference run is the authority** for the model, initialization, dataset, tokenizer, validation data, optimizer, and precision. If the smoke config on the target server, the launch prompt, an optional model config file, or any local default gives a different value for these, use the W&B value and report the difference. Take only the environment, job file, Slurm settings, shared storage path, and W&B credentials from the smoke record. The W&B config is a resolved record (it contains object representations such as `<function ...>` and sharding reprs); map each field to the repository's YAML format instead of copying it verbatim.
 
-Use `qwen3_a1b-5stages-constant_lr-constant-bs` as the experiment group name in config filenames and output paths.
+Use `qwen3_a1b-fixed_16384-constant_lr-constant-bs` as the experiment group name in config filenames and output paths.
 
 ## Dataset
 
@@ -121,15 +121,15 @@ Every run uses a global batch size of **256 sequences per optimizer update** and
 Keep the learning rate constant within each run. Do not use warmup or decay.
 
 ```yaml
-lr_grid: [5e-4, 1e-3]
+lr_grid: [1e-3, 2e-3]
 ```
 
-Run `fixed_16384` at every learning rate in `lr_grid`. Use **seed 42** for every run. This gives **2 runs** in this specification. Set `optimizer.learning_rate` to the grid value. Do not add or remove learning rates, except under the single-LR option of the launch prompt (no sweep: constant `5e-4`, or peak `2e-3` for both decay schedules; then this specification has one run).
+Run `fixed_16384` at every learning rate in `lr_grid`. Use **seed 42** for every run. This gives **2 runs** in this specification. Set `optimizer.learning_rate` to the grid value. Do not add or remove learning rates, except under the single-LR option of the launch prompt (no sweep: constant `1e-3`, or peak `2e-3` for both decay schedules; then this specification has one run).
 
 | Schedule ID | LR | W&B run name |
 |---|---|---|
-| `fixed_16384` | 5e-4 | `fixed_16384-cons_lr-cons_bs-lr_5e-4` |
 | `fixed_16384` | 1e-3 | `fixed_16384-cons_lr-cons_bs-lr_1e-3` |
+| `fixed_16384` | 2e-3 | `fixed_16384-cons_lr-cons_bs-lr_2e-3` |
 
 ## Sequence length
 
@@ -145,20 +145,18 @@ Use pure data parallelism over the 8 GPUs as in the reference run (`parallelism.
 
 The reference run measured length 16384 with this model on this setup: in its last stage (16384) it used `m = 4`, `A = 8`, activation checkpointing off, `compile.enable = false`, with peak memory 118.3 GiB reserved, 63.7 GiB active, 86,500 tokens per second.
 
-| Sequence length | Used by | Starting `m` | `A` | Tokens per GPU micro-batch | Source |
+| Sequence length | Used by | `m` | `A` | Tokens per GPU micro-batch | Source |
 |---|---|---:|---:|---:|---|
 | 16384 | `fixed_16384` | 4 | 8 | 65,536 | MoE reference run, stage 5 (`microbatch_scheduler.batch_sizes` ends at 4) |
 
-Select the micro-batch for the highest throughput, starting from the reference value:
+Use the reference value directly; do not run a micro-batch search. The finished runs of this project all use pure data parallelism without FSDP or activation checkpointing, and they ran length 16384 at `m = 4` (65,536 tokens per GPU micro-batch). Peak reserved memory above 90% of the GPU is acceptable.
 
-1. **Baseline.** Run the reference setting (no FSDP, no activation checkpointing) at `m = 4`, `A = 8` with complete optimizer updates, including optimizer-state allocation and one validation pass. Measure peak memory and input tokens per second over at least 20 updates after startup. It should match the reference run; report any large difference.
-2. **Larger micro-batch.** Test `m = 8`, `A = 4` in the same setting. The reference peak is already about 75 to 85% of GPU memory, so it may not fit. If it does not fit, also test `m = 8` with FSDP (`parallelism.data_parallel_shard_degree = 8`, `data_parallel_replicate_degree = 1`) without activation checkpointing. Do not test activation checkpointing unless `m = 4` does not fit.
-3. **Selection.** A candidate fits when its peak reserved memory stays at most about 90% of GPU memory. Select the fastest fitting candidate, but keep the baseline unless another candidate is at least about 3% faster. If `m = 4` does not fit on this server, halve `m` and report it.
-4. **One setting for all runs.** Use the same parallelism, activation-checkpointing setting, `m`, and `A` at every learning rate.
-5. Write the selected memory settings, `m`, and `A` into each generated config (`microbatch_scheduler.kind = constant` with `batch_size = m`, and `training.local_batch_size = m`, or the repository's equivalent).
-6. Normalize gradients for the full global batch of 256 sequences. Do not apply the accumulation divisor twice. Include the load-balancing loss as the reference model defines it, and scale it across accumulation steps in the same way as the cross-entropy. Do not change the schedule or the global batch size to fit memory; if nothing fits, report it.
+1. Check length 16384 once with a few complete optimizer updates at `m = 4`, `A = 8`, including optimizer-state allocation and one validation pass. Record peak memory and input tokens per second; they should match the reference run. Only if it runs out of memory, halve `m` and report it. Do not turn on FSDP or activation checkpointing.
+2. Use the same parallelism, `m`, and `A` at every learning rate.
+3. Write `m` and `A` into each generated config (`microbatch_scheduler.kind = constant` with `batch_size = m`, and `training.local_batch_size = m`, or the repository's equivalent).
+4. Normalize gradients for the full global batch of 256 sequences. Do not apply the accumulation divisor twice. Include the load-balancing loss as the reference model defines it, and scale it across accumulation steps in the same way as the cross-entropy. Do not change the schedule or the global batch size to fit memory; if nothing fits, report it.
 
-**Performance comes only from the memory setting and a carefully selected micro-batch.** Keep every other runtime setting as in the reference run, including `dataloader.num_workers`, `pin_memory`, `prefetch_factor`, `compile.enable = false`, `optimizer.implementation`, and `metrics.log_freq`. Record every tested setting and `m` with its peak memory and tokens per second (or out-of-memory), the selected candidate, and the estimated wall-clock time of each run, and report them to the user before starting formal runs.
+Keep every other runtime setting as in the reference run, including `dataloader.num_workers`, `pin_memory`, `prefetch_factor`, `compile.enable = false`, `optimizer.implementation`, and `metrics.log_freq`. Record the peak memory and tokens per second, and the estimated wall-clock time of each run, and report them to the user before starting formal runs.
 
 ## Restart
 
@@ -190,6 +188,6 @@ The validation sequence length follows the training length, so every validation 
 
 Report the validation loss as the language-model cross-entropy only, without the load-balancing loss. Log the training cross-entropy and the load-balancing loss separately. Also log the expert load statistics and the dropped-token fraction that the model code provides.
 
-Produce one schedule configuration (`fixed_16384`) for each learning rate under `qwen3_a1b-5stages-constant_lr-constant-bs`, with the selected memory settings, micro-batch, and accumulation values, and a launcher for the 2 runs. Record each run's input settings, model name and flavor, batch configuration, update count, token count, validation results, and training time.
+Produce one schedule configuration (`fixed_16384`) for each learning rate under `qwen3_a1b-fixed_16384-constant_lr-constant-bs`, with the selected memory settings, micro-batch, and accumulation values, and a launcher for the 2 runs. Record each run's input settings, model name and flavor, batch configuration, update count, token count, validation results, and training time.
 
 Prepare the configurations and hardware tests first. Start full training only when the user requests it.
