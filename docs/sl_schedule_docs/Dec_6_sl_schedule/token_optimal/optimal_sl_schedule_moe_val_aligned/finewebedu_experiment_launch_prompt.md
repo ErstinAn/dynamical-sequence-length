@@ -44,7 +44,7 @@ Read the W&B reference run and the experiment overrides.
 A W&B config is a resolved record; map each field to the repository's YAML format instead of copying object representations.
 Read the learning rate (one value or a list of candidates), formal W&B destination, and run naming pattern from the specification.
 
-**Learning-rate option.** A specification gives either one `learning_rate` (run that value) or an `lr_grid`. By default, run every value in the `lr_grid`. If the launch request says not to sweep the learning rate, run one LR per specification instead: `1e-3` for `constant_lr-constant-bs`, and a peak LR of `2e-3` for `warmup5_linear95_lr-constant-bs` and `wsd5_75_20_lr-constant-bs`. This gives one run per sequence-length setting. Keep the run naming pattern, with `{x}` set to that LR. If the request is unclear about this option, ask before generating configs, and state the chosen option and the number of runs in the confirmation message.
+**Learning rate.** A specification gives either one `learning_rate` (run that value) or an `lr_grid`. Run every value in the `lr_grid`. There is no single-LR option: do not reduce the grid, even if the launch request does not mention the learning rate. Keep the run naming pattern, with `{x}` set to the run's LR. State the number of runs in the confirmation message.
 Ask for all missing inputs in one message. Keep pending values open during preparation.
 
 ## 2. Translate the schedule into launch settings

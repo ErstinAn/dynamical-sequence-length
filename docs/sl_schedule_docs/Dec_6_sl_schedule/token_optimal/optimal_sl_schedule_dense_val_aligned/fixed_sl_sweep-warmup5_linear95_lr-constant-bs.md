@@ -2,9 +2,9 @@
 
 Use the [experiment launch prompt](Nov25_dense_experiment_launch_prompt.md) with this specification after the target server passes smoke.
 
-This specification sweeps the **fixed training sequence length** of the dense **Llama 3 1B** model under the `warmup5_linear95_lr-constant-bs` learning-rate schedule. It trains three settings, `fixed_2048`, `fixed_8192`, and `fixed_32768`, each with one length for the whole run. `fixed_8192` and `fixed_32768` use the peak LR `4e-3`; `fixed_2048` uses `1e-3` (section "Learning rate"). Model, data, token budget, global batch, LR schedule, and validation rule are those of the finished validation-aligned run `fixed_4096-warmup_lineardecay_lr-cons_bs-lr_4e-3`, which is the 4096 point of the sweep and **is not trained again**.
+This specification sweeps the **fixed training sequence length** of the dense **Llama 3 1B** model under the `warmup5_linear95_lr-constant-bs` learning-rate schedule. It trains three settings, `fixed_2048`, `fixed_8192`, and `fixed_32768`, each with one length for the whole run. All three use the peak LR `2e-3` (section "Learning rate"). Model, data, token budget, global batch, LR schedule, and validation rule are those of the finished validation-aligned run `fixed_4096-warmup_lineardecay_lr-cons_bs-lr_4e-3`, which is the 4096 point of the sweep and **is not trained again**.
 
-Two settings go beyond the reference run and need the launcher's confirmation before `fixed_32768` is prepared: length 32768 exceeds the model's RoPE `max_seq_len = 16384`, which must be raised to 32768 (section "Model"), and validation at 32768 is longer than the packed validation sequences (section "Evaluation and output").
+Two settings go beyond the reference run for `fixed_32768`. Length 32768 exceeds the model's RoPE `max_seq_len = 16384`: raise it and `training.seq_len` to 32768 without waiting for confirmation (section "Model"). Validation at 32768 is longer than the packed validation sequences; this point still needs the launcher's decision (section "Evaluation and output").
 
 ## Reference config
 
@@ -22,7 +22,7 @@ reference_run:
 Read it with `wandb.Api().run("dynamic_seq_length/Llama3-1B-20B_Fineweb-edu_val-sl-aligned/cbd3c61ecba24c3f835a899f07110e87").config`. It ran `T = 19200` updates at length 4096 (`seq_len_scheduler.kind = constant`, `seq_len_scheduler.length = 4096`), peak LR `4e-3`, 960 warmup updates, `decay_ratio = 0.95`, `min_lr_factor = 0`, `m = 8` (`microbatch_scheduler.batch_size = 8`), `A = 4`, activation checkpointing off, and validation with `validator.length_mode = both` (training-aligned and fixed 16384). It finished at `n_tokens_seen = 20,132,659,200`. Take the 1B Llama 3 model, initialization, dataset, tokenizer, validation data and settings, optimizer (AdamW, betas, weight decay, gradient clipping), precision, process layout, seeds, and runtime settings from it. Change only these settings:
 
 - update count `training.steps`, the constant sequence length (`seq_len_scheduler.length`), and LR warmup length for each `T` (section "Run settings");
-- the peak LR of `fixed_2048` (`1e-3`; section "Learning rate");
+- the peak LR (`2e-3` for all three runs; section "Learning rate");
 - micro-batch size and accumulation for each length (section "Micro-batch size and throughput");
 - for `fixed_32768` only: the length limits that must hold 32768 (`training.seq_len`, the RoPE `max_seq_len`; section "Model"), and the validation length handling (section "Evaluation and output");
 - W&B run name and output folder.
@@ -59,8 +59,8 @@ The reference RoPE settings are `theta = 500000`, `scaling = llama`, `scaling_fa
 
 1. `fixed_32768` needs the RoPE `max_seq_len` and `training.seq_len` set to 32768. Keep `theta`, `scaling`, `scaling_factor`, `original_max_position_embeddings`, and every other model field unchanged.
 2. First, find in the code what `max_seq_len` changes: only the size of the precomputed RoPE table, or also the rotation frequencies or the scaling. Find also every other limit that must allow 32768 (for example attention masks, the data loader, or the validation code).
-3. **Stop and ask the person who launches the runs before making this change.** Show them the fields you will change (old and new value), the code path, and whether the RoPE values at positions 0 to 16383 stay identical to those of the reference model. Do not generate the `fixed_32768` config, test its micro-batch, or launch it until they confirm. `fixed_2048` and `fixed_8192` do not wait for this answer.
-4. After the change, check that the RoPE values at positions 0 to 16383 match the reference model, and show the check. If the code cannot train at 32768 without changing the frequencies, the scaling, or shared code, report it and obtain permission before changing anything.
+3. Make this change without waiting for confirmation. Report in the confirmation message the fields you changed (old and new value) and the code path.
+4. After the change, check that the RoPE values at positions 0 to 16383 match the reference model, and show the check. If the code cannot train at 32768 without changing the frequencies, the scaling, or shared code, report it and obtain permission before changing shared code.
 
 ## Model initialization and model checkpoints
 
@@ -119,18 +119,18 @@ Use 5% linear warmup to the **peak learning rate**, then 95% linear decay to zer
 This specification gives one LR per schedule instead of a grid:
 
 ```yaml
-lr_per_schedule: {fixed_2048: 1e-3, fixed_8192: 4e-3, fixed_32768: 4e-3}
+lr_per_schedule: {fixed_2048: 2e-3, fixed_8192: 2e-3, fixed_32768: 2e-3}
 ```
 
-`fixed_2048` uses `1e-3` because short sequences at peak LR `4e-3` diverged in this project: `staged_5` with linear decay and with WSD at `4e-3` diverged near the end of warmup while training at lengths 2112 to 2688, whereas `fixed_4096` at `4e-3` finished normally. `fixed_4096` at `1e-3` (`91ecd134`, finished) is the comparison run for `fixed_2048`. If a run diverges (training loss rising for several hundred updates, gradient norm growing by an order of magnitude, or non-finite loss), stop it and report it; do not restart it with another LR on your own.
+All three runs use the same peak LR `2e-3`, so that the sweep compares lengths at one LR. Peak LR `4e-3` is not used: `staged_5` with linear decay and with WSD at `4e-3` diverged near the end of warmup in this project. The reference run `fixed_4096` used `4e-3`, so it is not at the same LR as this sweep. If a run diverges (training loss rising for several hundred updates, gradient norm growing by an order of magnitude, or non-finite loss), stop it and report it; do not restart it with another LR on your own.
 
 Use **seed 42** for every run. This gives **3 runs** in this specification. Set `optimizer.learning_rate` to the run's LR. Do not add or remove learning rates.
 
 | Schedule ID | LR | W&B run name |
 |---|---|---|
-| `fixed_2048` | 1e-3 | `fixed_2048-warmup_lineardecay_lr-cons_bs-lr_1e-3` |
-| `fixed_8192` | 4e-3 | `fixed_8192-warmup_lineardecay_lr-cons_bs-lr_4e-3` |
-| `fixed_32768` | 4e-3 | `fixed_32768-warmup_lineardecay_lr-cons_bs-lr_4e-3` |
+| `fixed_2048` | 2e-3 | `fixed_2048-warmup_lineardecay_lr-cons_bs-lr_2e-3` |
+| `fixed_8192` | 2e-3 | `fixed_8192-warmup_lineardecay_lr-cons_bs-lr_2e-3` |
+| `fixed_32768` | 2e-3 | `fixed_32768-warmup_lineardecay_lr-cons_bs-lr_2e-3` |
 | `fixed_4096` (reference, not trained) | 4e-3 | `fixed_4096-warmup_lineardecay_lr-cons_bs-lr_4e-3` ([`cbd3c61e`](https://wandb.ai/dynamic_seq_length/Llama3-1B-20B_Fineweb-edu_val-sl-aligned/runs/cbd3c61ecba24c3f835a899f07110e87), finished) |
 
 ## Sequence length

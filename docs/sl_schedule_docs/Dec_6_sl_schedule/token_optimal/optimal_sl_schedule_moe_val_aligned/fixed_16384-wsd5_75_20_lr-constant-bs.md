@@ -124,7 +124,7 @@ Use a Warmup-Stable-Decay schedule: 5% linear warmup to the **peak learning rate
 lr_grid: [2e-3, 4e-3]
 ```
 
-Run `fixed_16384` at every learning rate in `lr_grid`. Use **seed 42** for every run. This gives **2 runs** in this specification. Set `optimizer.learning_rate` to the grid value. Do not add or remove learning rates, except under the single-LR option of the launch prompt (no sweep: constant `1e-3`, or peak `2e-3` for both decay schedules; then this specification has one run).
+Run `fixed_16384` at every learning rate in `lr_grid`. Use **seed 42** for every run. This gives **2 runs** in this specification. Set `optimizer.learning_rate` to the grid value. Do not add or remove learning rates; the single-LR option of the launch prompt does not apply to this specification.
 
 | Schedule ID | LR | W&B run name |
 |---|---|---|
