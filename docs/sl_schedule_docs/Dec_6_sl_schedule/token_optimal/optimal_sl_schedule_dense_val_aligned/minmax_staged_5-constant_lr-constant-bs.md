@@ -23,6 +23,7 @@ Read it with `wandb.Api().run("dynamic_seq_length/Llama3-1B-20B_Fineweb-edu_val-
 - the micro-batch size of each stage (section "Micro-batch size and throughput");
 - the learning rate (grid below);
 - removal of `validator.freq` (validation by `validator.token_intervals = 50`, as in the launch prompt);
+- checkpoint saving: `checkpoint.enable = true` with 10 checkpoints at 10% increments of the token budget (section "Model initialization and model checkpoints");
 - W&B run name and output folder.
 
 Keep `training.steps = 19200`, the global batch of 256 sequences, `training.seq_len = 16384`, the token budget, the LR schedule shape, and `validator.length_mode = both`. Before generating configs, list every field you changed relative to the reference run.
@@ -59,7 +60,15 @@ Use the model of the reference run unchanged (`model_spec.name = llama3`, `model
 |---|---|
 | Initialization | Random initialization, `checkpoint.initial_load_path = null`, no pretrained or seed checkpoint (`create_seed_checkpoint = false`) |
 | Seed and determinism | `debug.seed = 42`, `debug.deterministic = true` (from the reference run) |
-| Checkpoint saving | `checkpoint.enable = false`, as in the reference run and as the launch prompt requires for this batch. No checkpoint is written. |
+| Checkpoint saving | `checkpoint.enable = true` (a change from the reference run, which saved none); schedule: 10 token-based checkpoints (below) |
+
+**Save 10 complete checkpoints at 10% increments of the token budget** (targets `ceil(i * budget / 10)` for `i = 1, ..., 10`), including the final state, and keep all ten. Save each one after the first complete optimizer update whose cumulative tokens reach the target. Each checkpoint contains the model, optimizer state, data position, random-number state, completed update count, and token count. The completed update count at each checkpoint is the same at every learning rate:
+
+| Schedule ID | 10% | 20% | 30% | 40% | 50% | 60% | 70% | 80% | 90% | 100% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `minmax_staged_5` | 4096 | 8192 | 11036 | 13544 | 15233 | 16700 | 17562 | 18240 | 18720 | 19200 |
+
+The reference run saved no checkpoint (`checkpoint.enable = false`). Saving checkpoints is a required change, not a difference to report as an error. Use full synchronous saves and keep all ten (`keep_latest_k = 0`, `last_save_model_only = false`). Record the actual update, and token count of every checkpoint in the run report.
 
 ## Default hardware
 
@@ -146,7 +155,7 @@ Keep every other runtime setting as in the reference run, including `dataloader.
 
 ## Restart
 
-There are no checkpoints, so a stopped run cannot resume. If a run stops, report it to the user. Restart it from update 0 with the same config only when the user asks, and record the lost tokens.
+Save the completed update count, token count, model state, optimizer state, data position, and random-number state in each checkpoint. If a run stops, resume it from its latest complete checkpoint. On restart, use the completed update count as the next index `u`, to restore the LR and to select the stage length and micro-batch. Do not advance `u` after a skipped optimizer update. Record retries and their extra tokens separately.
 
 ## Run checks
 
@@ -163,6 +172,7 @@ Before training, check for every run:
 
 - Every update uses the run's grid LR (constant, no warmup or decay).
 - All 51 validations use the lengths in section "Evaluation and output".
+- The 10 checkpoint updates match the table in section "Model initialization and model checkpoints".
 
 Check the update and token counts during training.
 
