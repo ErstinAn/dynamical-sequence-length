@@ -1,0 +1,58 @@
+--- train_gpt_record.py
++++ train_gpt.py
+@@ -921,7 +921,8 @@
+     attn_scale: float
+     key_offset: bool
+ 
+-flash_attn_interface = get_kernel('varunneal/flash-attention-3').flash_attn_interface
++# cluster: offline HF cache holds the pinned patched FA3 build used by the track-1 record (same varlen API)
++flash_attn_interface = get_kernel("devenpzak/flash-attn3-12864", revision="64c1e6d1f2780e7931839f41426ddcdb564a7cb9", trust_remote_code=True).flash_attn_interface
+ 
+ class CausalSelfAttention(nn.Module):
+     def __init__(self, dim: int, head_dim: int, num_heads: int, layer_idx: int):
+@@ -1412,10 +1413,19 @@
+     bs_idx = int(len(args.train_bs_schedule) * x)
+     return args.train_bs_schedule[bs_idx]
+ 
++import json as _json
++_WS = _json.loads(os.environ["WS_SCHEDULE"]) if os.environ.get("WS_SCHEDULE") else None
++
+ def get_ws(step: int):
++    if _WS is not None and step < args.num_scheduled_iterations:
++        x = step / args.num_scheduled_iterations
++        cur = [w for w in _WS if w[0] <= x][-1]
++        return cur[1], cur[2]
+     # set short window size to half of long window size
+     # Higher ws on "extension" steps
+     if step >= args.num_scheduled_iterations:
++        if _WS is not None and os.environ.get("WS_EXT_LAST"):
++            return _WS[-1][1], _WS[-1][2]  # extension keeps the last scheduled window
+         return args.ws_final // 2, args.ws_final
+     x = step / args.num_scheduled_iterations
+     assert 0 <= x < 1
+@@ -1539,11 +1549,13 @@
+     def get_transition_steps(self):
+         transition_steps = [0]
+         ws_short, ws_long = get_ws(0)
++        key = lambda st: (get_ws(st)[1], get_bs(st), len(self.mtp_weights_schedule[st]))
++        prev = key(0)
+         for step in range(1, args.num_iterations):
+-            ws_short, new_ws_long = get_ws(step)
+-            if new_ws_long != ws_long:
++            k = key(step)
++            if k != prev:  # window, batch or MTP-shape change (record: always the same steps)
+                 transition_steps.append(step)
+-                ws_long = new_ws_long
++                prev = k
+         return transition_steps
+ 
+     def advance_schedule(self, step: int):
+@@ -1628,7 +1640,7 @@
+     train_max_seq_len: int = 128 * 16 * 2 # doubled to enable longer window sizes
+     val_batch_size: int = 4 * 64 * 1024 * 8
+     # optimization
+-    num_scheduled_iterations: int = 4700  # number of steps to complete lr and ws schedule
++    num_scheduled_iterations: int = int(os.environ.get("NUM_SCHED", 4700))  # number of steps to complete lr and ws schedule
+     num_extension_iterations: int = 40  # number of steps to continue training at final lr and ws
+     num_iterations: int = num_scheduled_iterations + num_extension_iterations
+     cooldown_frac: float = 0.70  # fraction of num_scheduled_iterations spent cooling down the learning rate
