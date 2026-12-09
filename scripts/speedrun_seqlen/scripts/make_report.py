@@ -13,6 +13,20 @@ import analyze  # noqa: E402
 
 WORK = os.environ["WORK"]
 OUT = os.path.join(WORK, "report")
+
+
+def _hw():
+    """'8xH100' / '8xH200' from the gpu= header line that run_arm.sh writes into every run log"""
+    import glob, re
+    for f in sorted(glob.glob(os.path.join(WORK, "runs", "*.out"))):
+        for line in open(f, errors="replace"):
+            m = re.match(r"gpu=NVIDIA (H\d+)\S* .*x(\d+)", line)
+            if m:
+                return f"{m.group(2)}x{m.group(1)}"
+    return "8xGPU"
+
+
+HW = os.environ.get("HW_LABEL") or _hw()
 # palette: categorical slots 1-2 of the reference palette + neutral gray for the control
 C = {"cand": "#257de0", "base": "#f47230", "cut": "#8a8a8a"}
 INK, INK2, GRID = "#191919", "#666666", "#e6e6e6"
@@ -99,7 +113,7 @@ def figure(track, cv, fl, xkind):
     unit = 1e15  # PFLOP
     def X(arm, s, t):
         return t if xkind == "time" else fl[arm][s - 1] / unit
-    xlabel = "Training time (s, 8xH200)" if xkind == "time" else "Training compute (PFLOP; matmul fwd+bwd, full-head estimate)"
+    xlabel = f"Training time (s, {HW})" if xkind == "time" else "Training compute (PFLOP; matmul fwd+bwd, full-head estimate)"
     lo = None
     for arm in ("base", "cand"):
         if arm not in cv:
@@ -173,7 +187,7 @@ def table(track, S, fl):
             cell.set_text_props(color=INK, fontweight="bold"); cell.set_facecolor("#f5f5f5")
         elif rows[i - 1][0] == NAME["cand"]:
             cell.set_text_props(color=INK, fontweight="bold")
-    ax.set_title(INFO[track]["title"] + " — same 8xH200 node, interleaved runs", color=INK, fontsize=11, loc="left")
+    ax.set_title(INFO[track]["title"] + f" — same {HW} node, interleaved runs", color=INK, fontsize=11, loc="left")
     fig.tight_layout(); fig.savefig(os.path.join(OUT, f"table_{track}.png"), dpi=200, facecolor="white"); plt.close(fig)
     return md
 
@@ -194,7 +208,7 @@ def section(track):
     p_time = f"; one-sided Welch p = {tv['p']:.1e}" if "p" in tv else " (test needs n >= 2 per arm)"
     p_loss = f"{c['p_below_target']:.1e}" if c.get("p_below_target") is not None else "n/a"
     txt = [f"## {INFO[track]['title']}", "",
-           f"Current record: {INFO[track]['rec']} ({INFO[track]['rec_time']}, official). All numbers below are our runs on one 8xH200 node, interleaved, every run counted.", "",
+           f"Current record: {INFO[track]['rec']} ({INFO[track]['rec_time']}, official). All numbers below are our runs on one {HW} node, interleaved, every run counted.", "",
            md, "",
            f"- Time: {tv.get('delta_s', nan):+.2f} s ({tv.get('rel', nan) * 100:+.2f} %) vs the record on the same node{p_time}.",
            f"- Loss: ours {c['loss_mean']:.4f}, p(mean < {S['target']}) = {p_loss}; record {b['loss_mean']:.4f}.",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: WORK=... bash scripts/campaign.sh t1|t2
+# usage: WORK=... bash scripts/campaign.sh t1|t2|t1h100
 # The whole fixed measurement plan of one track, on ONE node. Restartable (finished runs are skipped).
 # The sample sizes are fixed in advance; do not extend them after looking at results.
 set -u
@@ -25,7 +25,29 @@ case "${1:-}" in
     bash $R 6 t2_base t2_cand t2_cut; rc=$?; fatal $rc         # 6 rounds with the step-cut control
     bash $R 12 t2_base t2_cand; rc=$?; fatal $rc               # rounds 7-12 of base and candidate (30 runs total)
     ;;
-  *) echo "usage: campaign.sh t1|t2"; exit 2 ;;
+  t1h100)
+    # Time-budgeted Track 1 plan for one 8xH100 node (~3.5 h window). One run costs ~6 min (record, cut) / ~7.5 min
+    # (ours) of wall time, almost all compile + CUDA-graph warmup (training itself is ~40 s). The stop rule uses the
+    # clock only, never the results: rounds 1-6 of record/ours/cut always run (~2 h); then one loss-curve run per
+    # arm; then more record/ours rounds while time is left.
+    export REQUIRE_GPU=${REQUIRE_GPU:-H100 80GB HBM3}   # H100 SXM (the record hardware)
+    export RUN_TIMEOUT=${RUN_TIMEOUT:-15m}               # a hung run must not eat the whole window
+    DEADLINE=$(( $(date +%s) + ${BUDGET_MIN:-180} * 60 ))
+    left() { echo $(( (DEADLINE - $(date +%s)) / 60 )); }
+    echo "campaign t1h100: budget ${BUDGET_MIN:-180} min, deadline $(date -d @$DEADLINE -Is)"
+    bash $R 6 t1_base t1_cand t1_cut; rc=$?; fatal $rc
+    if [ "$(left)" -ge 16 ]; then
+      bash $R 1 t1_cvcand t1_cvbase; fatal $?
+    else echo "campaign: $(left) min left, no curve runs (figures show final points only)"; fi
+    for r in $(seq 7 16); do
+      [ "$(left)" -ge 15 ] || { echo "campaign: $(left) min left, stop after round $((r - 1))"; break; }
+      # run_interleaved skips finished runs, so asking for r rounds runs only round r (the cut arm stays at 6)
+      bash $R $r t1_base t1_cand; rc=$?; fatal $rc
+    done
+    export SEQLEN_PLAN="t1_base:6,t1_cand:6,t1_cut:6"
+    set -- t1
+    ;;
+  *) echo "usage: campaign.sh t1|t2|t1h100"; exit 2 ;;
 esac
 "$PY" "$HERE/analyze.py" "$WORK" "$1"
 echo "campaign $1 finished (last formal phase rc=$rc)"

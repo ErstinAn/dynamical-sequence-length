@@ -9,6 +9,10 @@ DIVERGED = 0.05  # loss > target + 0.05 (or non-finite) counts as diverged; it s
 EXPECTED_STEPS = {"t1_base": 1194, "t1_cand": 1175, "t1_cut": 1175, "t1_cvbase": 1194, "t1_cvcand": 1175,
                   "t2_base": 4740, "t2_cand": 4740, "t2_cut": 4640}
 PLAN = {"t1": {"t1_base": 12, "t1_cand": 12, "t1_cut": 12}, "t2": {"t2_base": 12, "t2_cand": 12, "t2_cut": 6}}
+# SEQLEN_PLAN="t1_base:5,t1_cand:5" replaces the plan of that track (minimum n per timed arm), e.g. the H100 budget plan.
+if os.environ.get("SEQLEN_PLAN"):
+    _p = dict((k, int(v)) for k, v in (x.split(":") for x in os.environ["SEQLEN_PLAN"].split(",")))
+    PLAN[next(iter(_p)).split("_")[0]] = _p
 RE = re.compile(r"^step:(\d+)/(\d+) (?:val_loss:(\S+) )?train_time:(\d+)ms")
 
 

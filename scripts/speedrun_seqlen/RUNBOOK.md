@@ -13,7 +13,7 @@ machine to the final report. Read this file fully once, then work through Sectio
    newest log about every 5-15 minutes. React to failures at once (Section 8).
 4. **All formal runs count.** Do not delete, rerun or exclude a finished run because of its loss or time. A run that
    crashed for an infrastructure reason (node failure, timeout during compile, out of disk) may be rerun; log the reason.
-5. Do not set `TRAIN_SEED`. Do not change the schedules, step counts or code. Do not override `REQUIRE_GPU`.
+5. Do not set `TRAIN_SEED`. Do not change the schedules, step counts or code. Do not override `REQUIRE_GPU` (`campaign.sh t1h100` sets it to H100 itself).
 6. Do not push, open PRs or post anything. The deliverable is the report directory (Section 7).
 7. Do not put host names, user names, account names or cluster paths in the final report.
 

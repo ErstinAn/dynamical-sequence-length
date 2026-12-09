@@ -5,6 +5,8 @@ Track 1 (GPT-2 small) and Track 2 (GPT-2 medium) of https://github.com/KellerJor
 against the current records on 8xH200, from an empty machine to a report with figures.
 
 - `PROMPT.md`: the prompt to give a Claude Code session on the GPU server. It runs everything end to end.
+- `PROMPT_H100.md` + `RUNBOOK_H100.md`: the short variant for one 8xH100 node and a <= 3.5 h window (Track 1 only,
+  clock-budgeted plan: `campaign.sh t1h100`).
 - `RUNBOOK.md`: the full procedure (setup, runs, monitoring, analysis, report, troubleshooting).
 - `docs/DEV_REPORT.md`: method and development results; `docs/PR_GUIDE.md`: how to turn results into upstream PRs.
 

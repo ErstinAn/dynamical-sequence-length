@@ -35,10 +35,11 @@ mk "$WORK/base_cv" "$VE" -- track1_val_every.patch
 mk "$WORK/cand_cv" "$WS" "$VE" -- track1_window_schedule.patch track1_val_every.patch
 mkdir -p "$WORK/t2"
 cp "$PKG/track2/train_gpt.py" "$PKG/track2/train_gpt_record.py" "$WORK/t2/"
-# data: Track 2 needs > 24 train shards (24 ran out at step 4722); Track 1 uses the first few.
-( cd "$WORK/upstream" && HF_HUB_OFFLINE=0 python data/cached_fineweb10B.py 36 )
+# data: Track 2 needs > 24 train shards (24 ran out at step 4722); Track 1 reads < 5 (NSHARDS=10 is enough for t1 only).
+NSHARDS=${NSHARDS:-36}
+( cd "$WORK/upstream" && HF_HUB_OFFLINE=0 python data/cached_fineweb10B.py $NSHARDS )
 # shard check: count, and size = 256-int32 header + 2 bytes/token as the header says (a truncated download fails)
-python - "$WORK/upstream/data/fineweb10B" <<'P'
+python - "$WORK/upstream/data/fineweb10B" "$NSHARDS" <<'P'
 import glob, os, sys, numpy as np
 fs = sorted(glob.glob(os.path.join(sys.argv[1], "fineweb_*.bin"))); bad = []
 for f in fs:
@@ -48,7 +49,7 @@ n = sum("train" in f for f in fs); print("train shards:", n, "val shards:", len(
 if bad:
     for b in bad: os.remove(os.path.join(sys.argv[1], b))
     sys.exit("removed bad shards; re-run setup.sh")
-assert n >= 36, "need 36 train shards"
+assert n >= int(sys.argv[2]), f"need {sys.argv[2]} train shards"
 P
 python -c "import torch; print('torch', torch.__version__); assert torch.__version__.startswith('2.10.0+cu128')"
 echo "setup done"
