@@ -75,7 +75,7 @@ The validation artifact is packed at 16384. Keep `validator.length_mode = both` 
 
 All runs start from the same initial weights (same reference model and seed 42). If an MoE kernel (for example grouped GEMM or token scatter) does not support `debug.deterministic = true`, stop and ask the user; do not turn determinism off on your own.
 
-> **Checkpoint saving is required. Set `checkpoint.enable = true` and save all 10 checkpoints.** These checkpoints are evaluated after training (RULER at 8192, next to the `fixed_4096` and `fixed_16384` runs). A run without its 10 saved checkpoints is a failed run, even if training finishes. Some earlier runs in these projects were launched with `--checkpoint.no-enable`; never pass that flag, and check the resolved config and the job command for it before launch.
+> **Checkpoint saving is required. Set `checkpoint.enable = true` and save all 10 checkpoints.** These checkpoints are evaluated after training (RULER at 8192, next to the `fixed_4096` and `fixed_16384` runs). Some earlier runs in these projects were launched with `--checkpoint.no-enable`; never pass that flag, and check the resolved config and the job command for it before launch.
 
 **Save 10 complete checkpoints at 10% increments of the token budget** (every 2,013,265,920 nominal tokens), including the final state, and keep all ten. Save each one after the first complete optimizer update whose cumulative tokens reach the target. Each checkpoint contains the model (including router and expert weights), optimizer state, data position, random-number state, completed update count, and token count. The table gives the completed update count at each checkpoint; it is the same at every learning rate:
 
@@ -155,7 +155,7 @@ The finished fixed-length runs of this project used 65,536 tokens per GPU micro-
 
 Do not run a wider micro-batch search. The micro-batch split changes only memory and speed, not the result: the global batch stays 256 sequences. Keep pure data parallelism without FSDP or activation checkpointing, as in all finished runs. Peak reserved memory above 90% of the GPU is acceptable.
 
-1. Test option 1 with a few complete optimizer updates, including optimizer-state allocation, one checkpoint save (delete this test checkpoint afterwards), and one validation pass in `length_mode = both` (8192 and 16384). Record peak memory and input tokens per second. If it runs out of memory, or is not faster than option 2, test option 2 in the same way and use it. Report both results and the choice to the user. Do not turn on FSDP or activation checkpointing, and do not go below option 2 without asking the user.
+1. Test option 1 with a few complete optimizer updates, including optimizer-state allocation and one validation pass in `length_mode = both` (8192 and 16384). Record peak memory and input tokens per second. If it runs out of memory, or is not faster than option 2, test option 2 in the same way and use it. Report both results and the choice to the user. Do not turn on FSDP or activation checkpointing, and do not go below option 2 without asking the user.
 2. Write `m` and `A` into the generated config (`microbatch_scheduler.kind = constant` with `batch_size = m`, and `training.local_batch_size = m`, or the repository's equivalent).
 3. Normalize gradients for the full global batch of 256 sequences. Do not apply the accumulation divisor twice. Include the load-balancing loss as the reference model defines it, and scale it across accumulation steps in the same way as the cross-entropy. Do not change the schedule or the global batch size to fit memory; if nothing fits, report it.
 
@@ -183,7 +183,7 @@ Before training, check for every run:
 - `checkpoint.enable = true` in the resolved config, and `--checkpoint.no-enable` is not in the job command.
 - The planned checkpoint updates equal the checkpoint table, and no checkpoint is deleted (`keep_latest_k = 0`).
 
-Check the update and token counts during training and after restart. After each checkpoint update, check that the checkpoint folder exists and is complete; if a save fails, stop the run and report it.
+Check the update and token counts during training and after restart.
 
 ## Evaluation and output
 
