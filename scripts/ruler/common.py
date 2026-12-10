@@ -204,6 +204,28 @@ def read_train_state(checkpoint):
     return {key.split(".", 1)[1]: (int(v) if v is not None else None) for key, v in state.items()}
 
 
+def path_map():
+    """Prefix map from RULER_TOKENIZER_PATH_MAP="OLD=NEW[;OLD2=NEW2]", for runs trained elsewhere."""
+    import os
+
+    pairs = [item.split("=", 1) for item in os.environ.get("RULER_TOKENIZER_PATH_MAP", "").split(";")
+             if "=" in item]
+    return [(old.rstrip("/"), new.rstrip("/")) for old, new in pairs]
+
+
+def local_tokenizer_path(recorded):
+    """The recorded tokenizer folder on this machine: as recorded, relative to this repository
+    (TorchTitan defaults such as ./assets/...), or with a RULER_TOKENIZER_PATH_MAP prefix replaced."""
+    candidates = [Path(recorded) if Path(recorded).is_absolute() else REPO / recorded]
+    for old, new in path_map():
+        if recorded == old or recorded.startswith(old + "/"):
+            candidates.append(Path(new + recorded[len(old):]))
+    for candidate in candidates:
+        if (candidate / "tokenizer.json").is_file():
+            return candidate
+    return None
+
+
 def check_checkpoint_tokenizer(checkpoint, expected):
     """Compare the checkpoint's training tokenizer and embedding rows with the expected fingerprint.
 
@@ -215,8 +237,12 @@ def check_checkpoint_tokenizer(checkpoint, expected):
     tok_path, source = training_tokenizer_path(path)
     if tok_path is None:
         return "unverified", f"training tokenizer unknown: {source}"
-    if not (Path(tok_path) / "tokenizer.json").is_file():
-        return "unverified", f"training tokenizer {tok_path} (from {source}) is not on this machine"
+    recorded, tok_path = tok_path, local_tokenizer_path(tok_path)
+    if tok_path is None:
+        return "unverified", (f"training tokenizer {recorded} (from {source}) is not on this machine; "
+                              "set RULER_TOKENIZER_PATH_MAP if the folder moved")
+    if str(tok_path) != recorded:
+        source += f", recorded as {recorded}"
     diff = fingerprint_diff(tokenizer_fingerprint(tok_path), expected)
     meta = dcp_metadata(path)
     rows = meta["tok_embeddings.weight"].size[0] if "tok_embeddings.weight" in meta else None

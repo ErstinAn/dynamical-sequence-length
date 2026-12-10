@@ -6,7 +6,7 @@
 # Environment: RULER_ROOT (from setup_ruler.sh), EVAL_PYTHON (Python with torch + torchtitan).
 #
 # 1. Every checkpoint in the list was trained with this tokenizer (tokenizer.json SHA-256,
-#    vocabulary size, BOS, EOS), and its model config builds. Stop on a mismatch.
+#    vocabulary size, BOS, EOS). Stop on a mismatch. A model config that does not build is a warning.
 # 2. Generate $RULER_ROOT/data/seq{L}_n{N}_seed{S}, or reuse it only if its tokenizer
 #    fingerprint and settings match.
 # 3. Data check: N rows per task, required fields, BOS + prompt + output budget <= L.

@@ -3,7 +3,8 @@
 This pipeline evaluates DCP checkpoints from `scripts/train.py` runs on three RULER tasks:
 `niah_multikey_2`, `niah_multivalue`, and `vt`.
 It uses NVIDIA RULER's own data generator, templates and metric.
-It runs greedy decoding with a KV cache on all GPUs of one node.
+It runs greedy decoding with a KV cache on all GPUs of one machine, or of several jobs.
+The evaluation script `run_eval.sh` does not depend on a job scheduler.
 It writes per-sample results, a summary table for curves, and a final-checkpoint table.
 
 ## Steps
@@ -22,18 +23,22 @@ scripts/ruler/setup_ruler.sh
 $EVAL_PYTHON scripts/ruler/find_checkpoints.py /path/to/runs_root --out $RULER_ROOT/checkpoints.txt --expect 10
 
 # 2. Make data, one folder per length. Each call first checks that every listed checkpoint
-#    was trained with $TOK and that its model config builds.
+#    was trained with $TOK (stop on a mismatch). If a run recorded a tokenizer path from another
+#    machine, map the prefix: export RULER_TOKENIZER_PATH_MAP="/old/prefix=/new/prefix[;...]".
 for L in 8192 16384; do
   scripts/ruler/prepare_data.sh --tokenizer $TOK --checkpoint_list $RULER_ROOT/checkpoints.txt \
       --max_seq_length $L --num_samples 200
 done
 
-# 3. Evaluate (edit the #SBATCH lines for your cluster first). Uses every GPU of the node.
-#    Resubmit the same command to continue after a time limit; finished checkpoints are skipped.
-sbatch --gres=gpu:8 scripts/ruler/run_eval.sbatch $RULER_ROOT/checkpoints.txt $TOK $RULER_ROOT/results/<name> \
+# 3. Evaluate. Uses every visible GPU. Run it directly on a GPU machine, or from a job script.
+#    Rerun the same command to continue after a time limit; finished checkpoints are skipped.
+scripts/ruler/run_eval.sh $RULER_ROOT/checkpoints.txt $TOK $RULER_ROOT/results/<name> \
     $RULER_ROOT/data/seq8192_n200_seed42 $RULER_ROOT/data/seq16384_n200_seed42
+#    Several jobs on one list: give each job NODE_RANK=0..N-1 and NUM_NODES=N (same GPU count).
+#    Slurm example (ARC settings; change the #SBATCH lines):
+#    sbatch --array=0-3 --gres=gpu:2 scripts/ruler/run_eval.sbatch <same arguments as run_eval.sh>
 
-# 4. (Runs at the end of step 3; run again by hand after a partial job.)
+# 4. (Runs at the end of each step-3 job; run again by hand when all jobs are done.)
 $EVAL_PYTHON scripts/ruler/summarize.py $RULER_ROOT/results/<name> --checkpoint_list $RULER_ROOT/checkpoints.txt
 ```
 
@@ -68,7 +73,7 @@ $EVAL_PYTHON scripts/ruler/summarize.py $RULER_ROOT/results/<name> --checkpoint_
 
 | When | Check | On failure |
 |---|---|---|
-| `prepare_data.sh` | Each checkpoint's training tokenizer equals `--tokenizer`. Identity: SHA-256 of `tokenizer.json`, vocabulary size, BOS, EOS. The training tokenizer path comes from the run's `experiment.yaml`, else `command.txt`, else the run's W&B `config.yaml`, else the default of its config builder (reported as weak). Embedding rows ≥ vocabulary size. The model config builds. | Stop. A checkpoint folder that does not exist gives only a warning. `--allow_unverified_tokenizer` accepts runs whose tokenizer path is not on this machine. |
+| `prepare_data.sh` | Each checkpoint's training tokenizer equals `--tokenizer`. Identity: SHA-256 of `tokenizer.json`, vocabulary size, BOS, EOS. The training tokenizer path comes from the run's `experiment.yaml`, else `command.txt`, else the run's W&B `config.yaml`, else the default of its config builder (reported as weak). A relative path is read from the repository root; `RULER_TOKENIZER_PATH_MAP` replaces path prefixes. Embedding rows ≥ vocabulary size. | Stop on a mismatch or an unverified run. A checkpoint folder that does not exist, or a model config that does not build, gives only a warning (evaluation records it as `load_failed`). `--allow_unverified_tokenizer` accepts runs whose tokenizer path is not on this machine. |
 | `prepare_data.sh` | Data reuse needs the same tokenizer fingerprint and settings (`tokenizer_fingerprint.json`, `data_meta.json`). | Stop. |
 | `prepare_data.sh`, `ruler_eval.py` | Data: N rows per task, fields present, unique ids, BOS + prompt + budget ≤ length. | Stop. |
 | `ruler_eval.py`, each checkpoint | Tokenizer check again. KV cache check: a batch of two prompts of different length, 8 cached steps, compared with the model's own forward pass. The limit is 1.0 on the largest absolute logit difference and on the choice gap (best full-forward logit minus the full-forward logit of the cached choice; 0 when the choices agree or tie). | Skip the checkpoint, record the reason, go on. |
@@ -88,7 +93,7 @@ $EVAL_PYTHON scripts/ruler/summarize.py $RULER_ROOT/results/<name> --checkpoint_
 | 1B dense (`llama3_1b`), step 8 (every output uses the full budget: the worst case) | 185 s | 362 s | about 9.5 min |
 | 100M (`llama3_100m`) | 56 s | 93 s | about 2.5 min |
 
-The time for one 1B checkpoint is about 10 min per GPU, which includes the load and the KV check. For example, 5 runs × 10 checkpoints is about 8 GPU-hours. With 4 GPUs, that is about 2 hours. `run_eval.sbatch` asks for 2 h, so set `--time` from this estimate.
+The time for one 1B checkpoint is about 10 min per GPU, which includes the load and the KV check. For example, 5 runs × 10 checkpoints is about 8 GPU-hours. With 4 GPUs, that is about 2 hours. `run_eval.sbatch` asks for 2 h, so set the job time from this estimate.
 
 ## Files
 
@@ -102,5 +107,6 @@ The time for one 1B checkpoint is about 10 min per GPU, which includes the load 
 | `kv_cache.py` | KV cache, batched greedy decoding, KV check |
 | `common.py` | RULER configs, tokenizer identity, run metadata |
 | `summarize.py` | Tables and report |
-| `run_eval.sbatch` | One-node job: all shards, RULER `evaluate.py`, `summarize.py` |
+| `run_eval.sh` | Evaluation on one machine, any scheduler: one shard per GPU, RULER `evaluate.py`, `summarize.py` |
+| `run_eval.sbatch` | Slurm wrapper for `run_eval.sh` (ARC settings; job arrays split the list) |
 | `nemo_shim/` | Two JSONL helpers that RULER `evaluate.py` imports from NeMo |

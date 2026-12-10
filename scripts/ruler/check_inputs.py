@@ -3,6 +3,7 @@
 --checkpoint_list: each checkpoint's training tokenizer equals --tokenizer, and its model builds.
 --data_dirs: each data folder matches --tokenizer and passes the data check.
 Exit code 1 on a tokenizer mismatch, an unverifiable run, or a bad data folder.
+A missing checkpoint or a model config that does not build is only a warning.
 """
 
 import argparse
@@ -41,10 +42,11 @@ def main():
                     status, detail = "bad_model_config", f"{type(exc).__name__}: {exc}"
             counts[status] = counts.get(status, 0) + 1
             print(f"[tokenizer] {status}: {ckpt}\n            {detail}", flush=True)
-            if status in ("mismatch", "bad_model_config") or (
+            if status == "mismatch" or (
                     status == "unverified" and not args.allow_unverified_tokenizer):
                 bad += 1
-        print(f"[tokenizer] summary {counts} (missing_checkpoint is only a warning)", flush=True)
+        print(f"[tokenizer] summary {counts} (missing_checkpoint and bad_model_config are only "
+              "warnings: ruler_eval.py records those checkpoints as load_failed)", flush=True)
     if args.data_dirs:
         from ruler_eval import load_data_dir
 
