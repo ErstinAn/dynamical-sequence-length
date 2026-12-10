@@ -83,7 +83,7 @@ $EVAL_PYTHON scripts/ruler/summarize.py $RULER_ROOT/results/<name> --checkpoint_
 
 - **Model build:** the model comes from the run's own config builder (`--module`/`--config` in `command.txt`, or `torchtitan_config` in `experiment.yaml`). The weights load from the DCP checkpoint; optimizer state is not loaded. If the run changed model fields on the command line, the build stops with an error.
 - **KV cache:** `kv_cache.py` replaces each attention layer's `inner_attention` in memory. It does not change any model code. Prefill runs one sample at a time. Decoding runs `--batch_size` samples together (16 by default).
-- **Supported models:** this works for decoders whose attention is TorchTitan `GQAttention` (Llama 3 dense; MoE models with the same attention). Other attention types stop with a clear error.
+- **Supported models:** this works for decoders whose attention is TorchTitan `GQAttention`: Llama 3 dense, and Qwen3 MoE (with qk_norm). The KV check and batch-vs-single decoding were tested on TorchTitan's Qwen3 `debugmodel_moe` with the varlen and flex backends. The model is built from the run's own config builder, so the checkout must contain that builder (for example `qwen3_moe_1b`). Other attention types stop with a clear error.
 - **bf16 near-ties:** greedy outputs can change at near-ties when the attention kernel changes. Compare scores only between results of the same pipeline version.
 
 ## Time (measured on one A100 80GB, 200 samples per task, batch size 16)
