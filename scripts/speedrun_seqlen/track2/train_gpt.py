@@ -1703,6 +1703,8 @@ def nvidia_smi():
 print0(nvidia_smi())
 print0("="*100)
 
+if os.environ.get("TRAIN_SEED"):  # optional: seed the weight init (rank 0's init is broadcast); unset = record
+    torch.manual_seed(int(os.environ["TRAIN_SEED"]))
 model: nn.Module = GPT(
     vocab_size=50257,
     num_layers=16,

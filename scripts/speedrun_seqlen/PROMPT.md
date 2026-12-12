@@ -1,27 +1,46 @@
-Paste the text below into Claude Code on the GPU server, started in the directory that holds this package
-(`scripts/speedrun_seqlen` of the dynamic_seq_len repository).
+Paste the text below into Claude Code on the GPU cluster's login node (any directory). The package is
+`scripts/speedrun_seqlen` of the dynamic_seq_len repository.
 
 ---
 
-You run an end-to-end experiment on this server: compare our sequence-length (attention-window) schedules with the
-current modded-nanogpt speedrun records on 8xH200, for Track 1 and Track 2, and write the final report with figures.
-Everything you need is in this directory. First read `RUNBOOK.md` completely, then `README.md`; read
-`docs/DEV_REPORT.md` Sections 3 and 4a for background.
+Run an experiment end to end on this cluster: explore the cluster, pull the code, set up, submit the jobs, write the
+report, push the report.
+
+1. Get the code (if you already have a clone, `git pull` it instead):
+   git clone https://github.com/ErstinAn/dynamical-sequence-length.git
+   cd dynamical-sequence-length/scripts/speedrun_seqlen
+   (If the clone needs authentication, use `gh auth login` or an SSH key; ask me only if you cannot get access.
+   You need write access for the final push.)
+
+2. Read `RUNBOOK.md` completely (it is the plan). Read `docs/DEV_REPORT.md` for background. The task: compare the
+   modded-nanogpt Track 2 (GPT-2 medium) record with two attention-window schedules (A: ρ-based, B: minimax) and a
+   step-cut control of the record. 8 rounds of 4 runs (32 runs). Round K uses `TRAIN_SEED=K` for all four runs and
+   runs completely on one exclusive 8xH100 node, as one job. Spread the 8 rounds over up to 8 nodes in parallel
+   (about 2 h per round).
+
+3. You find out yourself how to submit jobs here. Look at the cluster first (read-only): the scheduler (Slurm, PBS,
+   LSF, ...), the partitions / queues with 8x H100 80GB HBM3 (SXM) nodes, the GPU resource name, your account / QoS,
+   the wall-time and job limits, a file system shared by the login node and the compute nodes (for `$WORK`), and a
+   node-local disk (for `LOCAL_CACHE`). RUNBOOK.md Section 4 lists the commands. Write what you find in
+   `$WORK/report/LOG_T2X.md` (never in the report: no host names, user names, account names or cluster paths).
 
 Rules:
-- Work autonomously from setup to the final report. Do not stop to ask me for confirmation. Log each decision in
-  `$WORK/report/LOG.md` and continue. Ask me only for a blocker that you cannot solve after trying the fixes in
-  RUNBOOK Section 8 (for example: no 8xH200 node, no Slurm account/partition you can use, no network for setup).
-- Use only nodes with 8x H200. Each track's comparison must run on a single node (pin it with --nodelist). If two
-  nodes are free, run Track 1 and Track 2 in parallel on two nodes.
-- While jobs are pending or running, keep monitoring them (check every 5-15 min) and react to failures. Do not end
-  the session before the report is done.
-- Do not change the schedules, step counts, seeds or training code. All formal runs count.
-- Do not push, open PRs or post anything.
+- Work autonomously from start to the pushed report. Do not stop to ask me for confirmation. Log each decision in
+  `$WORK/report/LOG_T2X.md` and continue. Ask me only for a blocker that you cannot solve after trying the fixes in
+  RUNBOOK.md Section 9 (for example: no 8xH100 SXM nodes, no shared file system, no network, no write access).
+- Run setup once (`setup_env.sh`, `setup.sh`), then submit one job per round K = 1..8. Each job takes one whole node
+  (8 GPUs, exclusive, wall time ≥ 3 h) and runs only `bash scripts/campaign.sh round K` (Slurm template:
+  `scripts/slurm_round.sbatch`). Use only nodes with 8x H100 80GB HBM3 and driver >= 580, all the same type.
+- Never split a round across nodes. If a job fails, resubmit the same round (`run_round.sh` reruns the whole round
+  on a new node and keeps the old logs). If fewer than 8 nodes are free, let the jobs queue.
+- Do not change schedules, seeds, step counts or training code. Do not add or drop rounds. All formal runs count.
+- While jobs are pending or running, check them every 10-20 min and react to failures. Do not end the session
+  before the report is pushed.
+- Push only with `scripts/deliver.sh --push` (it commits only `reports/h100/<date>_t2x/`). Do not open PRs or post
+  anything.
 
-Steps: (1) find the H200 partition/account/GRES and pick WORK (shared, ~30 GB) and LOCAL_CACHE (node-local);
-(2) `scripts/setup_env.sh`, `scripts/setup.sh`; (3) fill `scripts/slurm_campaign.sbatch` and submit
-`campaign.sh t1` and `campaign.sh t2`; (4) check the Track 1 smoke runs against RUNBOOK Section 4; (5) monitor to
-the end (the sample sizes are fixed; do not add rounds); (6) run `analyze.py` and `make_report.py`, inspect
-every figure; (7) write `$WORK/report/REPORT.md` and `$WORK/report/X_POST.md` as RUNBOOK Section 7 says, pack
-`$WORK/seqlen_report.tgz`, and give me the path, the headline numbers per track and the PASS/FAIL checks.
+At the end (all 8 rounds finished): run `report_t2x.py`, open every figure, write `$WORK/report/REPORT_T2X.md` as
+RUNBOOK.md Section 7 says, run `WORK=$WORK bash scripts/deliver.sh --push` (check that it prints `full logs: 32`), and
+give me the pushed commit (or branch), the number of nodes used, the per-arm mean loss and time, A and B vs record
+(time paired by round, p), A and B vs the step cut (loss difference, p, seconds ahead of the step-cut line), B − A
+(loss, time, p), and the PASS/FAIL checks.

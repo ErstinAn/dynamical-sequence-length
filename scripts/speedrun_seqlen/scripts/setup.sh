@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # usage: WORK=/local/disk/seqlen bash scripts/setup.sh      (run setup_env.sh first)
-# Makes:  $WORK/upstream  pristine modded-nanogpt @ 4ea6b93 (record #92 = Track 1 baseline); holds the data
-#         $WORK/cand      same commit + patches/track1_window_schedule.patch            (Track 1 candidate)
-#         $WORK/base_cv   upstream + patches/track1_val_every.patch  (curve runs only: VAL_LOSS_EVERY env)
-#         $WORK/cand_cv   cand + patches/track1_val_every.patch       (curve runs only)
-#         $WORK/t2        Track 2 record code (2025-12-31) + our version (env-switchable window schedule)
+# Makes:  $WORK/upstream  pristine modded-nanogpt @ 4ea6b93 (master); only its data script and the data are used
+#         $WORK/t2        track2/train_gpt.py = Track 2 record (2025-12-31, PR #188) + env-selectable window schedule
+#                         (track2/changes_vs_record.diff); train_gpt_record.py = the record as logged (reference only)
 set -euo pipefail
 : "${WORK:?set WORK}"
 source "$WORK/env.sh"
@@ -13,29 +11,21 @@ C=4ea6b93
 [ -d "$WORK/upstream/.git" ] || git clone https://github.com/KellerJordan/modded-nanogpt.git "$WORK/upstream"
 git -C "$WORK/upstream" checkout -q "$C"
 if git -C "$WORK/upstream" status --short --untracked-files=no | grep -q .; then echo "upstream checkout is not clean"; exit 1; fi
-mk() {  # mk <dir> <check-file:check-string>... -- <patch>...   (recreated if any check fails)
-  local d=$1; shift; local checks=(); while [ "$1" != "--" ]; do checks+=("$1"); shift; done; shift
-  local ok=1
-  if [ -d "$d" ]; then
-    [ "$(git -C "$d" rev-parse --short=7 HEAD 2>/dev/null)" = "$C" ] || ok=0
-    for c in "${checks[@]}"; do grep -q "${c#*:}" "$d/${c%%:*}" 2>/dev/null || ok=0; done
-    [ $ok = 1 ] && return 0
-    echo "re-creating incomplete tree $d"; git -C "$WORK/upstream" worktree remove --force "$d" 2>/dev/null || rm -rf "$d"
-    git -C "$WORK/upstream" worktree prune
-  fi
-  git -C "$WORK/upstream" worktree add -q --detach "$d" "$C"
-  for p in "$@"; do git -C "$d" apply "$PKG/patches/$p"; done
-  for c in "${checks[@]}"; do grep -q "${c#*:}" "$d/${c%%:*}" || { echo "patch check failed: $d $c"; exit 1; }; done
-  ln -sfn "$WORK/upstream/data/fineweb10B" "$d/data/fineweb10B"
-}
-mkdir -p "$WORK/upstream/data/fineweb10B"
-WS='track_1_short/config.py:WINDOW_SCHEDULE"\]'; VE='track_1_short/config.py:VAL_LOSS_EVERY'
-mk "$WORK/cand"    "$WS" -- track1_window_schedule.patch
-mk "$WORK/base_cv" "$VE" -- track1_val_every.patch
-mk "$WORK/cand_cv" "$WS" "$VE" -- track1_window_schedule.patch track1_val_every.patch
-mkdir -p "$WORK/t2"
+mkdir -p "$WORK/upstream/data/fineweb10B" "$WORK/t2"
 cp "$PKG/track2/train_gpt.py" "$PKG/track2/train_gpt_record.py" "$WORK/t2/"
-# data: Track 2 needs > 24 train shards (24 ran out at step 4722); Track 1 reads < 5 (NSHARDS=10 is enough for t1 only).
+# the record code must be the logged record code + our diff, nothing else
+python - "$PKG/track2" <<'P'
+import difflib, sys
+d = sys.argv[1]
+a = open(f"{d}/train_gpt_record.py").read().splitlines(keepends=True)
+b = open(f"{d}/train_gpt.py").read().splitlines(keepends=True)
+got = "".join(difflib.unified_diff(a, b, "train_gpt_record.py", "train_gpt.py"))
+ref = open(f"{d}/changes_vs_record.diff").read()
+strip = lambda s: [l for l in s.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---"))]
+assert strip(got) == strip(ref), "track2/train_gpt.py does not match train_gpt_record.py + changes_vs_record.diff"
+print("track2 code: record + changes_vs_record.diff (ok)")
+P
+# data: Track 2 needs > 24 train shards (24 ran out at step 4722)
 NSHARDS=${NSHARDS:-36}
 ( cd "$WORK/upstream" && HF_HUB_OFFLINE=0 python data/cached_fineweb10B.py $NSHARDS )
 # shard check: count, and size = 256-int32 header + 2 bytes/token as the header says (a truncated download fails)

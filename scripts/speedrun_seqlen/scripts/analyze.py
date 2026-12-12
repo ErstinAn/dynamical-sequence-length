@@ -1,18 +1,22 @@
-"""usage: python scripts/analyze.py $WORK t1|t2
-Reads $WORK/runs/<arm>_<tag>.out. Formal runs have tags r1, r2, ... (smoke runs and *.attempt* files are not
-statistics, but attempts are listed). Prints per-arm statistics and the checks, and writes
-$WORK/report/summary_<track>.json. No scipy needed (Student t via the regularized incomplete beta)."""
+"""usage: python scripts/analyze.py $WORK t2x
+Reads $WORK/runs/t2x_<arm>_r<K>.out (round K = TRAIN_SEED K; all four arms of a round run on one node, rounds may
+run on different nodes, so time comparisons are paired by round). Attempts (*.attempt*) are listed, never counted. Prints per-arm
+statistics and the checks, and writes $WORK/report/summary_t2x.json. No scipy needed (Student t via the regularized
+incomplete beta)."""
 import glob, json, math, os, re, statistics as st, sys
 
-TARGET = {"t1": 3.28, "t2": 2.92}
+TARGET = 2.92
 DIVERGED = 0.05  # loss > target + 0.05 (or non-finite) counts as diverged; it still counts in every statistic
-EXPECTED_STEPS = {"t1_base": 1194, "t1_cand": 1175, "t1_cut": 1175, "t1_cvbase": 1194, "t1_cvcand": 1175,
-                  "t2_base": 4740, "t2_cand": 4740, "t2_cut": 4640}
-PLAN = {"t1": {"t1_base": 12, "t1_cand": 12, "t1_cut": 12}, "t2": {"t2_base": 12, "t2_cand": 12, "t2_cut": 6}}
-# SEQLEN_PLAN="t1_base:5,t1_cand:5" replaces the plan of that track (minimum n per timed arm), e.g. the H100 budget plan.
-if os.environ.get("SEQLEN_PLAN"):
-    _p = dict((k, int(v)) for k, v in (x.split(":") for x in os.environ["SEQLEN_PLAN"].split(",")))
-    PLAN[next(iter(_p)).split("_")[0]] = _p
+NS = 4700
+EXPECTED_STEPS = {"t2x_base": 4740, "t2x_A": 4740, "t2x_B": 4740, "t2x_cut": 4640}
+PLAN = {"t2x_base": 8, "t2x_A": 8, "t2x_B": 8, "t2x_cut": 8}
+# window-change steps of A and B (must match scripts/arms.sh): get_ws switches at the first step t with t/4700 >= f
+SCHED = {
+    "A": [[0.0, 1, 3], [0.1668, 2, 4], [0.25, 2, 5], [0.5406, 3, 6], [0.6419, 3, 7], [0.7106, 4, 8], [0.7955, 5, 11], [0.8751, 11, 27]],
+    "B": [[0.0, 1, 3], [0.3598, 2, 4], [0.5036, 3, 6], [0.6247, 4, 8], [0.7251, 5, 11], [0.8068, 7, 15], [0.8715, 11, 22], [0.9211, 11, 27]],
+}
+CHANGE = {k: [math.ceil(f * NS - 1e-9) for f, _, _ in v[1:]] for k, v in SCHED.items()}
+CHANGE["base"] = [math.ceil(NS * i / 12 - 1e-9) for i in range(1, 9)]  # record: long window grows at twelfths 1..8
 RE = re.compile(r"^step:(\d+)/(\d+) (?:val_loss:(\S+) )?train_time:(\d+)ms")
 
 
@@ -42,13 +46,18 @@ def t_sf(t, df):
 
 
 def parse(path):
-    """-> dict(final=(loss, time_s, steps) or None, steps={step: time_ms}, vals={step: (loss, time_ms)}, gpu, node, exit)"""
-    steps, vals, final, gpu, node, ex = {}, {}, None, "", "", None
+    """-> dict(final=(loss, time_s, steps) or None, steps={step: time_ms}, vals={step: (loss, time_ms)}, gpu, node, exit,
+    warm = the warmup sampling steps the trainer printed)"""
+    steps, vals, final, gpu, node, ex, warm, seed = {}, {}, None, "", "", None, None, None
     for line in open(path, errors="ignore"):
         if line.startswith("gpu="):
             gpu = line.split(" host=")[0].strip()  # never keep host names
         elif line.startswith("node_id="):
             node = line.strip().split("=", 1)[1]
+        elif line.startswith("arm=") and " TRAIN_SEED=" in line:
+            seed = line.split(" TRAIN_SEED=", 1)[1].split(" ", 1)[0]
+        elif line.startswith("Sampling steps ["):
+            warm = [int(x) for x in line.split("[", 1)[1].split("]", 1)[0].split(",") if x.strip()]
         elif line.startswith("run_arm: exit="):
             ex = int(line.strip().split("=", 1)[1])
         m = RE.match(line)
@@ -65,7 +74,7 @@ def parse(path):
         vals[s] = (v, t)
         if s == tot:
             final = (v, t / 1000, tot)
-    return dict(final=final, steps=steps, vals=vals, gpu=gpu, node=node, exit=ex)
+    return dict(final=final, steps=steps, vals=vals, gpu=gpu, node=node, exit=ex, warm=warm, seed=seed)
 
 
 def load(work, track):
@@ -97,10 +106,35 @@ def welch_p_less(a, b):
     return t, df, t_sf(t, df)
 
 
-def summarize(work, track):
-    tgt = TARGET[track]
-    arms, attempts = load(work, track)
-    S = {"track": track, "target": tgt, "arms": {}}
+def paired(ra, rb):
+    """b minus a over runs with the same tag (rK = round K, adjacent in time): mean, sd, paired t, two-sided p."""
+    A = {r["tag"]: r["final"] for r in ra if r["final"]}
+    B = {r["tag"]: r["final"] for r in rb if r["final"]}
+    tags = sorted(set(A) & set(B), key=lambda t: int(t[1:]))
+    out = dict(n_pairs=len(tags), tags=tags)
+    for k, i in (("loss", 0), ("time_s", 1)):
+        d = [B[t][i] - A[t][i] for t in tags]
+        if len(d) < 2 or not all(math.isfinite(x) for x in d):
+            continue
+        m, sd = st.mean(d), st.stdev(d)
+        tt = m / (sd / math.sqrt(len(d))) if sd > 0 else (math.copysign(math.inf, m) if m else 0.0)
+        out[k] = dict(mean=m, sd=sd, t=tt, df=len(d) - 1, p_two_sided=min(1.0, 2 * t_sf(abs(tt), len(d) - 1)),
+                      n_lower=sum(x < 0 for x in d), diffs=d)
+    return out
+
+
+def welch_two_sided(a, b):
+    """two-sided Welch test, mean(a) - mean(b) -> dict(diff, t, df, p_two_sided); None if not computable"""
+    w = welch_p_less(a, b)
+    if not w:
+        return None
+    t, df, p_less = w
+    return dict(diff=st.mean(a) - st.mean(b), t=-t, df=df, p_two_sided=min(1.0, 2 * min(p_less, 1 - p_less)))
+
+
+def summarize(work):
+    arms, attempts = load(work, "t2x")
+    S = {"track": "t2x", "target": TARGET, "arms": {}}
     for arm, rs in sorted(arms.items()):
         ok = [r for r in rs if r["final"]]
         d = dict(n_started=len(rs), n=len(ok), unfinished=[r["file"] for r in rs if not r["final"]],
@@ -108,62 +142,82 @@ def summarize(work, track):
                  nodes=sorted({r["node"] for r in rs if r["node"]}),
                  nonzero_exit=[r["file"] for r in ok if r["exit"] not in (0, None)],
                  wrong_steps=[r["file"] for r in ok if EXPECTED_STEPS.get(arm) and r["final"][2] != EXPECTED_STEPS[arm]])
+        k = arm.split("_", 1)[1]
+        exp = CHANGE.get(k if k in CHANGE else "base")
+        d["wrong_seed"] = [r["file"] for r in rs if r["seed"] != r["tag"][1:]]
+        d["wrong_schedule"] = [r["file"] for r in rs if r["warm"] is None or not set(exp if k != "cut" else []) <= set(r["warm"])]
         if ok:
             L = [r["final"][0] for r in ok]; T = [r["final"][1] for r in ok]
             finite = all(math.isfinite(x) for x in L)
-            d.update(steps=ok[0]["final"][2], losses=L, times=T, time_mean=st.mean(T),
+            d.update(steps=ok[0]["final"][2], losses=L, times=T, tags=[r["tag"] for r in ok], time_mean=st.mean(T),
                      time_sd=st.stdev(T) if len(T) > 1 else None, loss_finite=finite,
                      loss_mean=st.mean(L) if finite else float("nan"),
                      loss_sd=(st.stdev(L) if len(L) > 1 else None) if finite else None,
-                     diverged=[r["file"] for r in ok if not math.isfinite(r["final"][0]) or r["final"][0] > tgt + DIVERGED])
+                     diverged=[r["file"] for r in ok if not math.isfinite(r["final"][0]) or r["final"][0] > TARGET + DIVERGED])
             if finite and len(L) > 1:
                 sd = d["loss_sd"]
-                t = (tgt - d["loss_mean"]) / (sd / math.sqrt(len(L))) if sd > 0 else math.copysign(math.inf, tgt - d["loss_mean"])
+                t = (TARGET - d["loss_mean"]) / (sd / math.sqrt(len(L))) if sd > 0 else math.copysign(math.inf, TARGET - d["loss_mean"])
                 d.update(t_vs_target=t, p_below_target=t_sf(t, len(L) - 1))
         S["arms"][arm] = d
-    A = S["arms"]; c, b, u = f"{track}_cand", f"{track}_base", f"{track}_cut"
-    get = lambda k: A.get(k, {})
+    A = S["arms"]; get = lambda k: A.get(k, {})
     chk = {}  # value: True (PASS) / False (FAIL) / None (not available)
-    timed = [k for k in PLAN[track]]
-    chk["plan_complete"] = all(get(k).get("n", 0) >= PLAN[track][k] for k in timed)
-    S["plan"] = {k: f"{get(k).get('n', 0)}/{v}" for k, v in PLAN[track].items()}
-    nodes = sorted({n for k in timed for n in get(k).get("nodes", [])})
-    chk["single_node"] = len(nodes) == 1 if nodes else None
+    chk["plan_complete"] = all(get(k).get("n", 0) >= v for k, v in PLAN.items())
+    S["plan"] = {k: f"{get(k).get('n', 0)}/{v}" for k, v in PLAN.items()}
+    # node of every run, by round: a round (the block of the paired comparison) must not span two nodes
+    by_round = {}
+    for k in PLAN:
+        for r in arms.get(k, []):
+            by_round.setdefault(r["tag"], set()).add(r["node"])
+    S["nodes_by_round"] = {t: sorted(v) for t, v in sorted(by_round.items(), key=lambda x: int(x[0][1:]))}
+    S["n_nodes"] = len({n for v in by_round.values() for n in v})
+    chk["each_round_on_one_node"] = all(len(v) == 1 for v in by_round.values()) if by_round else None
+    gpus = {g for k in PLAN for g in get(k).get("gpu", [])}
+    chk["same_gpu_and_driver_everywhere"] = len(gpus) == 1 if gpus else None
+    chk["seeds_match_rounds"] = all(not get(k).get("wrong_seed") for k in PLAN) if A else None
     chk["all_runs_valid"] = all(not get(k).get("wrong_steps") and not get(k).get("nonzero_exit") and not get(k).get("unfinished")
-                                for k in timed) if A else None
-    chk["cand_no_divergence"] = (len(get(c).get("diverged", [])) == 0) if get(c).get("n") else None
-    chk["cand_p_below_target<0.01"] = (get(c)["p_below_target"] < 0.01) if "p_below_target" in get(c) else None
-    if get(c).get("n") and get(b).get("n"):
-        S["time_cand_vs_base"] = dict(delta_s=get(c)["time_mean"] - get(b)["time_mean"],
-                                      rel=get(c)["time_mean"] / get(b)["time_mean"] - 1)
-        w = welch_p_less(get(c)["times"], get(b)["times"])
-        if w:
-            S["time_cand_vs_base"].update(t=w[0], df=w[1], p=w[2])
-        chk["cand_faster_than_base(p<0.01)"] = (w[2] < 0.01) if w else None
-    else:
-        chk["cand_faster_than_base(p<0.01)"] = None
-    if get(c).get("n") and get(u).get("n") and get(c).get("loss_finite") and get(u).get("loss_finite"):
-        S["loss_cand_vs_cut"] = dict(delta=get(c)["loss_mean"] - get(u)["loss_mean"])
-        w = welch_p_less(get(c)["losses"], get(u)["losses"])
-        if w:
-            S["loss_cand_vs_cut"].update(t=w[0], df=w[1], p=w[2])
-        if track == "t1":  # same step count: the candidate must reach a lower loss than the plain step cut
-            chk["cand_loss_below_cut"] = get(c)["loss_mean"] < get(u)["loss_mean"]
-        elif get(b).get("n") and get(b).get("loss_finite"):
-            # t2: the record's own loss-vs-time line through (cut) and (base); compare at the candidate's time.
-            (tb, lb_), (tu, lu) = (get(b)["time_mean"], get(b)["loss_mean"]), (get(u)["time_mean"], get(u)["loss_mean"])
-            tc = get(c)["time_mean"]
-            if tu < tb and tu <= tc <= tb:
-                line = lu + (lb_ - lu) * (tc - tu) / (tb - tu)
-                S["t2_stepcut_line_at_cand_time"] = line
-                chk["cand_below_stepcut_line"] = get(c)["loss_mean"] < line
-            else:  # would need extrapolation: inconclusive
-                chk["cand_below_stepcut_line"] = None
-    else:
-        chk["cand_loss_below_cut" if track == "t1" else "cand_below_stepcut_line"] = None
+                                for k in PLAN) if A else None
+    chk["schedules_applied"] = all(not get(k).get("wrong_schedule") for k in PLAN) if A else None
+    rb, ru = get("t2x_base"), get("t2x_cut")
+    for x in ("A", "B"):
+        d = get(f"t2x_{x}")
+        chk[f"{x}_no_divergence"] = (len(d.get("diverged", [])) == 0) if d.get("n") else None
+        chk[f"{x}_p_below_target<0.01"] = (d["p_below_target"] < 0.01) if "p_below_target" in d else None
+        # time vs record: paired by round (same node, same seed), one-sided; Welch (unpaired) as a secondary number
+        pr = paired(arms.get("t2x_base", []), arms.get(f"t2x_{x}", [])).get("time_s")
+        w = welch_p_less(d["times"], rb["times"]) if d.get("n") and rb.get("n") else None
+        if pr:
+            p1 = t_sf(-pr["t"], pr["df"]) if math.isfinite(pr["t"]) else (0.0 if pr["t"] < 0 else 1.0)
+            S[f"{x}_vs_record_time"] = dict(delta_s=d["time_mean"] - rb["time_mean"], rel=d["time_mean"] / rb["time_mean"] - 1,
+                                            paired_mean=pr["mean"], paired_sd=pr["sd"], t=pr["t"], df=pr["df"], p=p1,
+                                            n_pairs=pr["df"] + 1, n_faster=pr["n_lower"],
+                                            welch_p=w[2] if w else None)
+        chk[f"{x}_faster_than_record(p<0.01)"] = (S[f"{x}_vs_record_time"]["p"] < 0.01) if pr else None
+        # step-cut control: the record's own loss-vs-time line through (cut) and (record), read at x's time.
+        # x must lie below it (lower loss at equal time); otherwise a plain step cut is as good.
+        ok = d.get("n") and rb.get("n") and ru.get("n") and all(z.get("loss_finite") for z in (d, rb, ru))
+        if ok:
+            (tb, lb), (tu, lu), tx = (rb["time_mean"], rb["loss_mean"]), (ru["time_mean"], ru["loss_mean"]), d["time_mean"]
+            q = dict(cut_loss_minus_x=lu - d["loss_mean"], cut_time_minus_x=tu - tx)
+            w2 = welch_p_less(d["losses"], ru["losses"])
+            if w2:
+                q.update(t=w2[0], df=w2[1], p_x_loss_below_cut=w2[2])
+            if tu < tb:
+                line = lu + (lb - lu) * (tx - tu) / (tb - tu)
+                q.update(line_at_x_time=line, x_minus_line=d["loss_mean"] - line, extrapolated=not (tu <= tx <= tb),
+                         # seconds the record line needs to reach x's loss, minus x's time (> 0: x is ahead)
+                         x_time_gain_s=(tu + (d["loss_mean"] - lu) * (tb - tu) / (lb - lu) - tx) if lb != lu else None)
+            S[f"{x}_vs_stepcut"] = q
+            chk[f"{x}_below_stepcut_line"] = (q["x_minus_line"] < 0) if "x_minus_line" in q else None
+        else:
+            chk[f"{x}_below_stepcut_line"] = None
+    S["B_minus_A_paired"] = paired(arms.get("t2x_A", []), arms.get("t2x_B", []))
+    dA, dB = get("t2x_A"), get("t2x_B")
+    if dA.get("n") and dB.get("n"):
+        S["B_minus_A_welch"] = dict(loss=welch_two_sided(dB["losses"], dA["losses"]) if dA.get("loss_finite") and dB.get("loss_finite") else None,
+                                    time_s=welch_two_sided(dB["times"], dA["times"]))
     S["checks"] = chk
     os.makedirs(os.path.join(work, "report"), exist_ok=True)
-    json.dump(S, open(os.path.join(work, "report", f"summary_{track}.json"), "w"), indent=1)
+    json.dump(S, open(os.path.join(work, "report", "summary_t2x.json"), "w"), indent=1)
     return S, arms
 
 
@@ -172,8 +226,8 @@ def fmt_check(v):
 
 
 def main():
-    work, track = sys.argv[1], sys.argv[2]
-    S, _ = summarize(work, track)
+    work = sys.argv[1]
+    S, _ = summarize(work)
     f = lambda x, s: (s % x) if x is not None else "-"
     print(f"{'arm':10s} {'n':>3s} {'unf':>3s} {'att':>3s} {'steps':>5s} {'mean':>8s} {'sd':>7s} {'time_s':>8s} {'sd_t':>6s} {'div':>3s} {'p(<tgt)':>9s}")
     for arm, d in S["arms"].items():
@@ -182,11 +236,12 @@ def main():
         print(f"{arm:10s} {d['n']:3d} {len(d['unfinished']):3d} {len(d['attempts']):3d} {d['steps']:5d} {d['loss_mean']:8.4f} "
               f"{f(d['loss_sd'], '%7.4f'):>7s} {d['time_mean']:8.2f} {f(d['time_sd'], '%6.2f'):>6s} {len(d['diverged']):3d} "
               f"{f(d.get('p_below_target'), '%9.2e'):>9s}")
-        for k in ("unfinished", "attempts", "nonzero_exit", "wrong_steps", "diverged"):
+        for k in ("unfinished", "attempts", "nonzero_exit", "wrong_steps", "wrong_seed", "wrong_schedule", "diverged"):
             if d.get(k):
                 print(f"   {k}: {', '.join(d[k])}")
     print("plan:", S["plan"])
-    for k in ("time_cand_vs_base", "loss_cand_vs_cut", "t2_stepcut_line_at_cand_time"):
+    print("nodes by round:", S.get("nodes_by_round"))
+    for k in ("A_vs_record_time", "B_vs_record_time", "A_vs_stepcut", "B_vs_stepcut", "B_minus_A_paired", "B_minus_A_welch"):
         if k in S: print(k, S[k])
     for k, v in S["checks"].items():
         print(f"CHECK {k}: {fmt_check(v)}")

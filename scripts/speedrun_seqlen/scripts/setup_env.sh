@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # usage: WORK=/local/disk/seqlen bash scripts/setup_env.sh
-# Builds the Python environment of record #92 (ANVIL2) from scratch in $WORK/venv and writes
+# Builds the Python environment for the Track 2 runs from scratch in $WORK/venv and writes
 # $WORK/env.sh, which every other script sources. Idempotent: re-running skips finished steps.
 #   - Python 3.12 (python3.12 on PATH, or uv, or conda; set PYTHON=/path/to/python3.12 to force one)
 #   - torch==2.10.0+cu128 (stable, from the cu128 index; NOT a nightly)
 #   - kernels==0.16.1, huggingface-hub==1.29.0, numpy, tqdm, tiktoken, datasets, typing-extensions==4.15.0
-#   - CUDA 13 runtime + headers: the FA3 kernel links libcudart.so.13, and the Track 1 CE kernel
-#     compiles with nvrtc against CUDA headers ($CUDA_HOME/include). If no CUDA 13 toolkit is found,
+#   - CUDA 13 runtime + headers: the pinned FA3 kernel links libcudart.so.13 (headers are checked too, for
+#     kernels that compile with nvrtc). If no CUDA 13 toolkit is found,
 #     the pip wheels nvidia-cuda-{runtime,nvrtc,cccl,crt}==13.0.* provide both (nvidia/cu13/{lib,include}).
 set -euo pipefail
 : "${WORK:?set WORK to a directory on a local disk}"
@@ -75,7 +75,7 @@ ctypes.CDLL("libcudart.so.13"); print("libcudart.so.13: ok")
 assert os.path.exists(os.path.join(os.environ["CUDA_HOME"], "include", "cuda_bf16.h")), "CUDA headers missing"
 print("CUDA_HOME", os.environ["CUDA_HOME"])
 EOF
-# FA3 kernel (record #92 README, failure mode 2): get_kernel can return 401 for this public repo when
+# FA3 kernel (pinned build of the Track 1 record #92; track2/train_gpt.py loads it): get_kernel can return 401 for this public repo when
 # anonymous, so pre-seed the HF cache from the model namespace and run offline (HF_HUB_OFFLINE=1 in env.sh).
 # The code checks the binary's sha256 at import either way.
 FA3=devenpzak/flash-attn3-12864; REV=64c1e6d1f2780e7931839f41426ddcdb564a7cb9

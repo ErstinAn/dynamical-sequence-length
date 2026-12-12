@@ -22,7 +22,9 @@ BATCH_SCHEDULE = (131072, 262144, 393216) + (524288,) * 9
 BATCH_EXTENSION = 524288
 LONG_SCHEDULE = (3, 7, 11, 13, 15, 17, 19, 21, 23, 23, 23, 23)
 FINAL_LONG = 23
-CANDIDATE = "[[0.0,1,3],[0.1668,2,4],[0.25,2,5],[0.5406,3,6],[0.6419,3,7],[0.7106,4,8],[0.7955,5,11],[0.8751,11,27]]"
+# schedules A (rho-based) and B (minimax) of scripts/arms.sh
+SCHED_A = "[[0.0,1,3],[0.1668,2,4],[0.25,2,5],[0.5406,3,6],[0.6419,3,7],[0.7106,4,8],[0.7955,5,11],[0.8751,11,27]]"
+SCHED_B = "[[0.0,1,3],[0.3598,2,4],[0.5036,3,6],[0.6247,4,8],[0.7251,5,11],[0.8068,7,15],[0.8715,11,22],[0.9211,11,27]]"
 
 
 def _schedule(step, windows, num_sched, ws_ext_last):
@@ -78,7 +80,8 @@ def per_step_flops(ws_schedule_json_or_None, num_sched, ws_ext_last) -> list[flo
 
 def main():
     runs = (("base", "record_4700", None, 4700, False),
-            ("cand", "candidate_4700", CANDIDATE, 4700, True),
+            ("A", "A_rho_4700", SCHED_A, 4700, True),
+            ("B", "B_minimax_4700", SCHED_B, 4700, True),
             ("cut", "record_4600", None, 4600, False))
     cumulative = {}
     print(f"{'run':15} {'steps':>5} {'tokens':>12} {'dense FLOPs':>23} {'attention FLOPs':>23} "
@@ -91,7 +94,7 @@ def main():
         ratio = cumulative[key][-1] / cumulative["base"][-1]
         print(f"{name:15} {len(tokens):5} {sum(tokens):12,} {dense_total:23,} "
               f"{round(attn_total):23,} {round(dense_total + attn_total):23,} {ratio:12.8f}")
-    Path(__import__("os").environ.get("FLOPS_OUT", "flops_t2_cum.json")).write_text(json.dumps(cumulative, indent=2) + "\n")
+    Path(__import__("os").environ.get("FLOPS_OUT", "flops_t2x_cum.json")).write_text(json.dumps(cumulative, indent=2) + "\n")
 
     src = "train_gpt.py"
     print(f"""
@@ -106,7 +109,7 @@ Five 50,304 x {DIM:,} value embedding tables are looked up and reused on layers 
 16 attention gates, 10 value gates, 3 skip gates and 1 smear gate use {GATE_PARAMS:,} weights ({src}:950, {src}:955, {src}:1049, {src}:1054). Dense total {DENSE_PARAMS:,}.
 Global tokens/step follow {BATCH_SCHEDULE} over 12 equal schedule fractions, then {BATCH_EXTENSION:,} during extension ({src}:1335, {src}:1409, {src}:1635).
 Record long windows follow {LONG_SCHEDULE} in {BLOCK_SIZE}-token blocks. The short window is min(11, long // 2) ({src}:1430, {src}:1653).
-The {EXTENSION_STEPS} extension steps use (11, 23) blocks for the record and (11, 27) for the candidate ({src}:1426, {src}:1644, {src}:1657).
+The {EXTENSION_STEPS} extension steps use (11, 23) blocks for the record and (11, 27) for schedules A and B ({src}:1426, {src}:1644, {src}:1657).
 The estimate uses full {TRAIN_MAX_SEQ_LEN:,}-token segments. The loader clips at the next BOS, training length and remaining batch space ({src}:1294, {src}:1365, {src}:1640).""")
 
 

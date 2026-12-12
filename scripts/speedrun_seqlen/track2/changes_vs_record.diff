@@ -56,3 +56,12 @@
      num_extension_iterations: int = 40  # number of steps to continue training at final lr and ws
      num_iterations: int = num_scheduled_iterations + num_extension_iterations
      cooldown_frac: float = 0.70  # fraction of num_scheduled_iterations spent cooling down the learning rate
+@@ -1691,6 +1703,8 @@
+ print0(nvidia_smi())
+ print0("="*100)
+ 
++if os.environ.get("TRAIN_SEED"):  # optional: seed the weight init (rank 0's init is broadcast); unset = record
++    torch.manual_seed(int(os.environ["TRAIN_SEED"]))
+ model: nn.Module = GPT(
+     vocab_size=50257,
+     num_layers=16,
