@@ -2,7 +2,6 @@
 """Start one experiment on one node."""
 
 import argparse
-import ast
 import fcntl
 import json
 import os
@@ -14,24 +13,33 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-MAIN_BUILDER = "llama3_1b"
+MAIN_BUILDER = "portable"
 MAIN_MODULE = "torchtitan_dynamic_seq_len.experiment"
 
 
 def builders():
-    tree = ast.parse((ROOT / "torchtitan_dynamic_seq_len/config_registry.py").read_text())
-    return [MAIN_BUILDER] + [
-        node.name
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef)
-        and not node.name.startswith("_")
-        and node.returns is not None
-    ]
+    return [MAIN_BUILDER, "grad_var", "seq_grad"]
+
+
+def parse_experiment(module, builder, arguments, nproc):
+    from torchtitan.config import ConfigManager
+
+    previous_world = os.environ.get("WORLD_SIZE")
+    os.environ["WORLD_SIZE"] = str(nproc)
+    try:
+        parsed = ConfigManager().parse_args(["--module", module, "--config", builder, *arguments])
+    finally:
+        if previous_world is None:
+            os.environ.pop("WORLD_SIZE", None)
+        else:
+            os.environ["WORLD_SIZE"] = previous_world
+    if parsed.parallelism.data_parallel_replicate_degree != nproc:
+        raise ValueError("DP degree must match --nproc for this single-node launcher.")
+    return parsed
 
 
 def main_preflight(config, arguments, nproc):
     """Validate the complete main experiment without allocating a GPU."""
-    from torchtitan.config import ConfigManager
     from torchtitan_dynamic_seq_len.run_config import wandb_entity
 
     required = ("training.steps", "training.seq_len",
@@ -55,22 +63,11 @@ def main_preflight(config, arguments, nproc):
     if (wandb.get("enabled") is not True or wandb.get("mode", "online") != "online"
             or not wandb_entity(wandb) or not wandb.get("project")):
         raise ValueError("The main experiment requires online W&B with an entity and project.")
-    previous_world = os.environ.get("WORLD_SIZE")
-    os.environ["WORLD_SIZE"] = str(nproc)
-    try:
-        parsed = ConfigManager().parse_args(
-            ["--module", MAIN_MODULE, "--config", MAIN_BUILDER, *arguments])
-        parsed.validate_dynamic()
-        if not parsed.validator.token_intervals and (
-                "validator.freq" not in explicit or parsed.validator.freq < 1):
-            raise ValueError("Step-based validation requires a positive explicit validator.freq.")
-    finally:
-        if previous_world is None:
-            os.environ.pop("WORLD_SIZE", None)
-        else:
-            os.environ["WORLD_SIZE"] = previous_world
-    if parsed.parallelism.data_parallel_replicate_degree != nproc:
-        raise ValueError("DP degree must match --nproc for this single-node launcher.")
+    parsed = parse_experiment(MAIN_MODULE, MAIN_BUILDER, arguments, nproc)
+    parsed.validate_dynamic()
+    if not parsed.validator.token_intervals and (
+            "validator.freq" not in explicit or parsed.validator.freq < 1):
+        raise ValueError("Step-based validation requires a positive explicit validator.freq.")
     return parsed
 
 
@@ -91,17 +88,13 @@ def main():
     parser.add_argument("--nproc", type=int, help="Override the GPU count from the YAML for a new run.")
     parser.add_argument("--index", type=int, default=0)
     parser.add_argument("--list", action="store_true")
-    parser.add_argument("--list-legacy", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--resume-dir", type=Path, help="Resume a main experiment from its run directory.")
     parser.add_argument("--stop-after-checkpoint", type=int, choices=(2, 4, 6),
                         help="Stop an eight-step smoke after a complete checkpoint for recovery checks.")
     args, extra = parser.parse_known_args()
     if args.list:
-        print(MAIN_BUILDER)
-        return
-    if args.list_legacy:
-        print("\n".join(name for name in builders() if name != MAIN_BUILDER))
+        print("\n".join(builders()))
         return
     resume = None
     if args.resume_dir:
@@ -126,13 +119,18 @@ def main():
     dump = None
     if config_path.suffix in (".yaml", ".yml"):
         from torchtitan_dynamic_seq_len.run_config import (
-            config_digest, resolve_point, source_digest, tyro_args, wandb_entity,
+            config_digest,
+            resolve_point,
+            source_digest,
+            tyro_args,
+            wandb_entity,
         )
 
         try:
             config, _, _, fixed = resolve_point(config_path, args.index)
         except (ValueError, FileNotFoundError, IndexError) as error:
             parser.error(str(error))
+        env["DYNAMIC_SEQ_LEN_BUNDLE"] = os.environ["DYNAMIC_SEQ_LEN_BUNDLE"]
         builder = config["torchtitan_config"]
         paths = config["paths"]
         if paths.get("validation_dir"):
@@ -176,7 +174,7 @@ def main():
         if resume:
             extra = resume["arguments"]
     else:
-        builder = args.config
+        parser.error("Pass a YAML experiment file with paired model and dataset assets.")
     if builder not in builders():
         parser.error("Unknown configuration. Use --list to show the names.")
     if args.nproc is None:
@@ -203,6 +201,14 @@ def main():
         print(json.dumps(plan, indent=2), flush=True)
     elif args.stop_after_checkpoint:
         parser.error("--stop-after-checkpoint requires the main smoke entry.")
+    else:
+        parsed = parse_experiment(module, builder, extra, args.nproc)
+        if builder == "seq_grad":
+            parsed.validate_seq_grad()
+        elif parsed.grad_var_monitor.enable and parsed.grad_var_monitor.mode == "x":
+            from torchtitan_dynamic_seq_len.grad_var.probes import validate_config
+
+            validate_config(parsed)
     cmd = [
         sys.executable,
         "-m",

@@ -1,21 +1,13 @@
-# Source and asset notice
+# Source and assets
 
-This project derives from the local TorchTitan sequence length experiment code.
-Some source files derive from TorchTitan code by Meta Platforms and its affiliates.
-The applicable files contain their copyright notices.
-The `LICENSE` file contains the BSD 3-Clause terms from TorchTitan.
-The legal text is unchanged.
+This project builds on PyTorch TorchTitan by Meta Platforms and its affiliates.
+The [license](LICENSE) covers the derived source code. Retain the copyright
+notices when redistributing it. The exact upstream revision is in
+[requirements-lock.txt](requirements-lock.txt).
 
-The dependency source is the public PyTorch TorchTitan repository.
-The environment record identifies its source revision.
-The repository does not include the full TorchTitan source.
-
-The three tokenizer JSON files in `assets/tokenizer/` come from Meta Llama 3.
-The [source record](assets/tokenizer/tokenizer_source.json) identifies their revision and SHA256 hashes.
-The [Meta license](assets/tokenizer/LICENSE) and [use policy](assets/tokenizer/USE_POLICY.md) apply to these files.
-Retain the [attribution notice](assets/tokenizer/Notice) and license when sharing the tokenizer.
-
-FineWeb data and the historical Llama2 tokenizer are separate external assets.
-Their source records identify the repositories, revisions, and hashes.
-The project license does not grant new rights to those assets.
-The preparation scripts download the assets from their source repositories.
+The preparation script retrieves the model, tokenizer and dataset selected in the
+experiment YAML. The example uses [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M)
+and [WikiText](https://huggingface.co/datasets/Salesforce/wikitext).
+Check the upstream terms for the assets you select. The RULER setup fetches
+[NVIDIA RULER](https://github.com/NVIDIA/RULER) into its own workspace.
+Keep downloaded assets outside the Git checkout.

@@ -9,8 +9,8 @@ import torch
 from torch.utils.data import default_collate
 
 from torchtitan_dynamic_seq_len.data.dynamic_seq_loader import DynamicSeqDataset
-from torchtitan_dynamic_seq_len.data.packed_documents import PACKING_PROTOCOL, PackedDocumentDataset
 from torchtitan_dynamic_seq_len.data.long_documents import LongDocumentDataset
+from torchtitan_dynamic_seq_len.data.packed_documents import PACKING_PROTOCOL, PackedDocumentDataset
 from torchtitan_dynamic_seq_len.data.seq_grad_windows import crop_batch_at_offsets
 
 

@@ -14,7 +14,6 @@ from pathlib import Path
 import torch.distributed as dist
 from torchtitan.components.checkpoint import TRAIN_STATE, AsyncMode, CheckpointManager
 
-
 PROGRESS_MODES = ("tokens", "flops")
 
 
@@ -177,8 +176,9 @@ class TokenCheckpointManager(CheckpointManager):
             if (not self.enable or self.load_only or self.keep_latest_k != 0
                     or self.last_save_model_only or self.last_save_in_hf
                     or self.create_seed_checkpoint or self.enable_first_step_checkpoint
-                    or self.exclude_from_loading or self.initial_load_in_hf
-                    or (self.initial_load_path and self.initial_load_model_only)
+                    or self.exclude_from_loading or self.initial_load_in_hf_quantized
+                    or self.initial_load_in_hf != self.initial_load_model_only
+                    or bool(self.initial_load_path) != self.initial_load_in_hf
                     or self.async_mode != AsyncMode.DISABLED):
                 raise ValueError("Token checkpoints require full synchronous saves, full recovery, and retention of all milestone states.")
 

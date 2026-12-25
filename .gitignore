@@ -16,3 +16,8 @@ wandb/
 /assets/hf
 /docs/API-KEYS.md
 .DS_Store
+/tests/
+/scripts/speedrun_seqlen/
+/assets/
+/cluster/*/local/
+.env

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure native Llama3 1B microbatches with the real training data path.
+"""Measure the selected model’s microbatches with the real training data path.
 
 Each candidate runs in a separate single-GPU process. The probe builds the
 production model, loss, attention, mixed precision, and activation checkpoints.
@@ -18,7 +18,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-LENGTHS = (2048, 4096, 8192, 16384)
 
 
 def write_json(path, payload):
@@ -81,7 +80,7 @@ def worker(args):
                       cuda_version=torch.version.cuda)
         rendered, _, _, arguments = resolve_point(args.config, 0)
         config = ConfigManager().parse_args([
-            "--module", "torchtitan_dynamic_seq_len.experiment", "--config", "llama3_1b",
+            "--module", "torchtitan_dynamic_seq_len.experiment", "--config", "portable",
             *arguments,
         ])
         config.validate_dynamic()
@@ -184,7 +183,7 @@ def measure(args):
         env.pop(key, None)
     env["PYTHONNOUSERSITE"] = "1"
     write_json(output, report)
-    for length in LENGTHS:
+    for length in load_config(args.config)["fixed"]["seq_len_scheduler.lengths"]:
         chosen = None
         for microbatch in candidates:
             record = details / f"length-{length}-microbatch-{microbatch}.json"
@@ -233,7 +232,7 @@ def main():
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--timeout-seconds", type=int, default=1200)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--length", type=int, choices=LENGTHS, help=argparse.SUPPRESS)
+    parser.add_argument("--length", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--microbatch", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--worker-output", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()

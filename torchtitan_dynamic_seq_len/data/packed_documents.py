@@ -2,8 +2,8 @@
 
 import numpy as np
 import torch
-
 from torchtitan.components.loss import IGNORE_INDEX
+
 from torchtitan_dynamic_seq_len.data.long_documents import LongDocumentDataset
 
 PACKING_PROTOCOL = "stream-v1-bos-eos-ignore-boundary-rebase-fragment"
@@ -111,6 +111,7 @@ class PackedDocumentDataset(LongDocumentDataset):
 class PackedDocumentBatchDataset(PackedDocumentDataset):
     def __iter__(self):
         from itertools import islice
+
         from torch.utils.data import default_collate
 
         windows = super().__iter__()

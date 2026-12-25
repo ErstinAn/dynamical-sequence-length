@@ -6,9 +6,9 @@
 #   Several jobs on one list: sbatch --array=0-3 ... (each array task takes its share).
 # Environment: RULER_ROOT, EVAL_PYTHON (see run_eval.sh), REPO (default: the submit directory).
 #SBATCH --job-name=ruler-eval
-#SBATCH --account=jason_optai
+#SBATCH --account=jason_optai-paid
 #SBATCH --partition=a100_normal_q
-#SBATCH --qos=tc_a100_normal_short
+#SBATCH --qos=tc_a100_normal_base
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --gres=gpu:1

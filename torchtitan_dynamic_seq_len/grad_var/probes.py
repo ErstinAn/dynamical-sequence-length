@@ -19,7 +19,7 @@ from torchtitan.trainer import Trainer
 
 from torchtitan_dynamic_seq_len.data.long_documents import LongDocumentDataLoader
 from torchtitan_dynamic_seq_len.grad_var.monitor import XMonitor
-from torchtitan_dynamic_seq_len.grad_var.sampler import ParentWindowSampler, RandomWindowSampler
+from torchtitan_dynamic_seq_len.grad_var.sampler import RandomWindowSampler
 from torchtitan_dynamic_seq_len.grad_var.validation import required_context_length
 
 
@@ -106,11 +106,7 @@ def initialize(trainer):
             "X probes require an independent AMP scaling path; GradScaler is unsupported"
         )
     trainer.train_loader = trainer.dataloader
-    trainer.probe_loader = (
-        RandomWindowSampler(trainer.dataloader.dataset, cfg.lengths, cfg.seed)
-        if cfg.sampling == "independent_random_window"
-        else ParentWindowSampler(trainer.dataloader.dataset, cfg.parent_length, cfg.seed)
-    )
+    trainer.probe_loader = RandomWindowSampler(trainer.dataloader.dataset, cfg.lengths, cfg.seed)
     trainer.grad_var_monitor = XMonitor(trainer.model_parts[0].named_parameters(), cfg.num_groups)
     trainer._x_replicate_monitor = (
         XMonitor(trainer.model_parts[0].named_parameters(), cfg.replicate_groups)
@@ -137,21 +133,13 @@ def initialize(trainer):
         "sampler": trainer.probe_loader.identity,
         "dataset_manifest_sha256": trainer.dataloader.dataset.manifest_hash,
         "tokenizer_sha256": trainer.dataloader.dataset.tokenizer_sha256,
+        # These keys match earlier random-window runs, so their checkpoint signatures still match.
+        "valid_start_counts": trainer.probe_loader.pool_sizes,
+        "cross_length_pairing": False,
+        "replacement": True,
+        "positions": "reset_to_zero",
     }
-    if cfg.sampling == "parent_prefix":
-        # Keep the metadata signature of existing checkpoints unchanged.
-        metadata.pop("sampling")
-        metadata["parent_pool_size"] = trainer.probe_loader.pool_size
-        logger.info(f"X source pool: {trainer.probe_loader.pool_size} complete parent windows")
-    else:
-        metadata.pop("parent_length")
-        metadata.update(
-            valid_start_counts=trainer.probe_loader.pool_sizes,
-            cross_length_pairing=False,
-            replacement=True,
-            positions="reset_to_zero",
-        )
-        logger.info(f"X independent random windows: {trainer.probe_loader.pool_sizes}")
+    logger.info(f"X independent random windows: {trainer.probe_loader.pool_sizes}")
     trainer._x_signature = hashlib.sha256(json.dumps(metadata, sort_keys=True).encode()).hexdigest()
     trainer.metrics_processor.configure_x(metadata)
 
@@ -243,11 +231,6 @@ def maybe_monitor(trainer, completed_updates):
     started = time.perf_counter()
     if trainer.device.type == "cuda":
         torch.cuda.synchronize(trainer.device)
-    anchors = (
-        trainer.probe_loader.sample_groups(completed_updates, cfg.num_groups, cfg.group_sequences)
-        if cfg.sampling == "parent_prefix"
-        else None
-    )
     payload = {"grad_var/step": completed_updates}
     replicate_monitor = getattr(trainer, "_x_replicate_monitor", None)
     replicates = (
@@ -258,10 +241,9 @@ def maybe_monitor(trainer, completed_updates):
     logger.info(f"X event starts at completed update {completed_updates}")
     with preserve_training_state(trainer, completed_updates) as restore_buffers:
         for length in cfg.lengths:
-            if cfg.sampling == "independent_random_window":
-                anchors = trainer.probe_loader.sample_groups(
-                    completed_updates, cfg.num_groups, cfg.group_sequences, length=length
-                )
+            anchors = trainer.probe_loader.sample_groups(
+                completed_updates, cfg.num_groups, cfg.group_sequences, length=length
+            )
             trainer.grad_var_monitor.begin()
             for group_index, group in enumerate(anchors):
                 restore_buffers()
@@ -314,7 +296,7 @@ def maybe_monitor(trainer, completed_updates):
                             "step": completed_updates,
                             "group_sequences": cfg.group_sequences,
                             "groups_per_replicate": cfg.replicate_groups,
-                            "cross_length_pairing": cfg.sampling == "parent_prefix",
+                            "cross_length_pairing": False,
                             "replicates": replicates,
                         }
                     )

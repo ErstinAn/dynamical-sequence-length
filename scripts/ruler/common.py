@@ -77,6 +77,8 @@ class Tokenizer:
 
         path = Path(path)
         self.tok = HFTokenizer.from_file(str(path / "tokenizer.json"))
+        self.tok.no_truncation()
+        self.tok.no_padding()
         self.bos, self.eos = special_ids(path, self.tok)
 
     def prompt_ids(self, text):
@@ -157,6 +159,14 @@ def build_trainer_config(checkpoint):
         raise ValueError(f"run overrides model fields {overrides}; extend build_trainer_config")
     if str(REPO) not in __import__("sys").path:
         __import__("sys").path.insert(0, str(REPO))
+    experiment = read_experiment(checkpoint)
+    if "assets_identity" in experiment:
+        from types import SimpleNamespace
+
+        from torchtitan_dynamic_seq_len.models import model_spec
+        info = experiment["assets_identity"]
+        spec = model_spec(info["hf"], info["spec"]["model"].get("attention", "varlen"))
+        return SimpleNamespace(model_spec=spec), f"{module}.{builder}"
     return getattr(importlib.import_module(module), builder)(), f"{module}.{builder}"
 
 
@@ -234,6 +244,16 @@ def check_checkpoint_tokenizer(checkpoint, expected):
     path = Path(checkpoint)
     if not (path / ".metadata").is_file():
         return "missing_checkpoint", f"no DCP .metadata in {path}"
+    identity = read_experiment(path).get("assets_identity")
+    if identity:
+        recorded = dict(identity["tokenizer"], tokenizer_json_sha256=identity["hashes"]["model/tokenizer.json"])
+        diff = fingerprint_diff(recorded, expected)
+        if diff:
+            return "mismatch", "; ".join(diff)
+        rows = dcp_metadata(path)["tok_embeddings.weight"].size[0]
+        if rows != identity["hf"]["vocab_size"] or rows < expected["vocab_size"]:
+            return "mismatch", "Checkpoint embedding size differs from the recorded vocabulary"
+        return "ok", "Verified against the saved model and tokenizer fingerprint"
     tok_path, source = training_tokenizer_path(path)
     if tok_path is None:
         return "unverified", f"training tokenizer unknown: {source}"

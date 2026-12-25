@@ -24,8 +24,8 @@ class GradVarMonitorConfig:
     replicate_groups: int = 0
     """Groups per independent local replicate; zero disables replicate output."""
     local_batch_size: int = 32
-    sampling: str = "parent_prefix"
-    parent_length: int = 16384
+    sampling: str = "independent_random_window"
+    """Uniform draws from all valid document starts; the only supported mode."""
     seed: int = 0
     lengths: list[int] = field(
         default_factory=lambda: [64, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 4096]
@@ -40,13 +40,9 @@ class GradVarMonitorConfig:
     def validate(self, dp_degree):
         if self.mode not in {"legacy", "x"}:
             raise ValueError("gradient variance mode must be legacy or x")
-        if self.sampling not in {"parent_prefix", "independent_random_window"}:
-            raise ValueError("Unknown X sampling mode")
-        if (
-            self.num_groups < 2
-            or min(self.interval, self.group_sequences, self.local_batch_size) <= 0
-            or (self.sampling == "parent_prefix" and self.parent_length <= 0)
-        ):
+        if self.sampling != "independent_random_window":
+            raise ValueError("Unknown X sampling mode; use independent_random_window")
+        if self.num_groups < 2 or min(self.interval, self.group_sequences, self.local_batch_size) <= 0:
             raise ValueError("X probes require num_groups >= 2 and positive interval and sizes")
         if (
             not self.lengths
@@ -54,8 +50,6 @@ class GradVarMonitorConfig:
             or any(s <= 0 for s in self.lengths)
         ):
             raise ValueError("X probes require unique positive lengths")
-        if self.sampling == "parent_prefix" and max(self.lengths) > self.parent_length:
-            raise ValueError("Prefix probes require lengths <= parent_length")
         if dp_degree <= 0 or self.group_sequences % (dp_degree * self.local_batch_size):
             raise ValueError("group_sequences must be divisible by DP degree * local_batch_size")
         if self.replicate_groups and (

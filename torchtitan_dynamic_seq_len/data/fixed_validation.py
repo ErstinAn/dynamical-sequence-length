@@ -7,7 +7,6 @@ Data preparation fixes the document boundaries, positions, and token values."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -22,30 +21,17 @@ import torch.distributed as dist
 from torchtitan.components.loss import IGNORE_INDEX
 from torchtitan.components.validate import Validator
 from torchtitan.tools.logging import logger
-from torchtitan_dynamic_seq_len.data.asset_paths import resolve_archived_asset
+
+from torchtitan_dynamic_seq_len.assets import digest as file_sha256
 
 ARRAY_NAMES = ("input", "labels", "positions")
-DEFAULT_ARTIFACT_PATH = Path(__file__).resolve().parents[2] / "assets/data/fineweb100_validation"
 
 
 def resolve_artifact_path(artifact_path: str = "") -> Path:
-    return (
-        resolve_archived_asset(
-            artifact_path
-            or os.environ.get("DYNAMIC_SEQ_LEN_VALIDATION_DIR")
-            or DEFAULT_ARTIFACT_PATH
-        )
-        .expanduser()
-        .resolve()
-    )
-
-
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    path = artifact_path or os.environ.get("DYNAMIC_SEQ_LEN_VALIDATION_DIR")
+    if not path:
+        raise ValueError("Specify a frozen validation directory")
+    return Path(path).expanduser().resolve()
 
 
 def _contained_file(root: Path, filename: str) -> Path:
@@ -100,7 +86,7 @@ class FrozenValidationArtifact:
         sequence_length: int,
         tokenizer_path: str | Path,
     ):
-        self.path = resolve_archived_asset(path).resolve()
+        self.path = Path(path).expanduser().resolve()
         manifest_path = self.path / "manifest.json"
         if not manifest_path.is_file():
             raise FileNotFoundError(
@@ -111,16 +97,6 @@ class FrozenValidationArtifact:
         self.manifest = json.loads(manifest_path.read_text())
         self.manifest_sha256 = file_sha256(manifest_path)
         manifest = self.manifest
-        source = manifest.get("source", {})
-        if (
-            source.get("repo_id") == "HuggingFaceFW/fineweb"
-            and source.get("config") == "sample-100BT"
-        ):
-            from torchtitan_dynamic_seq_len.data.fineweb100_identity import (
-                verify_validation_identity,
-            )
-
-            verify_validation_identity(manifest)
         if manifest.get("schema_version") not in (1, 2):
             raise ValueError("Unsupported frozen validation manifest schema")
         if manifest.get("token_budget") != token_budget or token_budget <= 0:
@@ -207,7 +183,7 @@ class FixedBudgetValidator(Validator):
         """Forward batch size only, independent of both training batch sizes."""
 
         artifact_path: str = ""
-        """Frozen artifact directory; empty uses DYNAMIC_SEQ_LEN_VALIDATION_DIR/default."""
+        """Frozen artifact directory; empty uses DYNAMIC_SEQ_LEN_VALIDATION_DIR."""
 
         def __post_init__(self):
             if self.token_budget == 0:

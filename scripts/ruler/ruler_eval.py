@@ -26,9 +26,21 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (  # noqa: E402
-    DEFAULT_TASKS, REPO, Tokenizer, build_trainer_config, check_checkpoint_tokenizer,
-    checkpoint_tag, dcp_metadata, fingerprint_diff, postprocess_pred, read_checkpoint_list,
-    read_train_state, ruler_task_configs, run_dir_of, step_of, tokenizer_fingerprint,
+    DEFAULT_TASKS,
+    REPO,
+    Tokenizer,
+    build_trainer_config,
+    check_checkpoint_tokenizer,
+    checkpoint_tag,
+    dcp_metadata,
+    fingerprint_diff,
+    postprocess_pred,
+    read_checkpoint_list,
+    read_train_state,
+    ruler_task_configs,
+    run_dir_of,
+    step_of,
+    tokenizer_fingerprint,
 )
 
 KV_CHECK_TOLERANCE = 1.0  # max |logit difference| allowed between cached and full forward
@@ -82,6 +94,8 @@ def build_model(checkpoint, device, max_len):
     for layer in config.layers:  # the RoPE table must cover the eval length
         rope = getattr(getattr(layer, "attention", None), "rope", None)
         if rope is not None and rope.max_seq_len < max_len:
+            if trainer_config.model_spec.flavor == "portable":
+                raise ValueError(f"Evaluation length {max_len} exceeds model context {rope.max_seq_len}")
             rope.max_seq_len = max_len
     with torch.device("meta"):
         model = config.build()

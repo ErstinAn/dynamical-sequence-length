@@ -103,6 +103,8 @@ def resolve_point(
     config_path: Path, index: int
 ) -> tuple[dict[str, Any], str, dict[str, Any], list[str]]:
     config = load_config(config_path)
+    from torchtitan_dynamic_seq_len.assets import bind_assets
+    bind_assets(config)
     keys, combos = grid(config)
     if not 0 <= index < len(combos):
         raise IndexError(f"array index {index} outside 0..{len(combos) - 1}")

@@ -120,9 +120,9 @@ def main():
              f"- RULER commit `{meta.get('ruler_commit')}`; repo commit `{meta.get('repo_commit')}`",
              f"- Tokenizer: `{(meta.get('tokenizer') or {}).get('path')}` "
              f"(tokenizer.json sha256 `{(meta.get('tokenizer') or {}).get('tokenizer_json_sha256')}`)",
-             f"- Data: " + "; ".join(f"`{d['dir']}` (seq {d['max_seq_length']}, {d['num_samples']}/task)"
+             "- Data: " + "; ".join(f"`{d['dir']}` (seq {d['max_seq_length']}, {d['num_samples']}/task)"
                                      for d in meta.get("data", [])),
-             f"- Output budget: " + ", ".join(f"{t}={c['tokens_to_generate']}"
+             "- Output budget: " + ", ".join(f"{t}={c['tokens_to_generate']}"
                                               for t, c in (meta.get("tasks") or {}).items()),
              f"- Decoding: {meta.get('decoding')}", f"- GPU: {meta.get('gpu')}; torch {meta.get('torch')}",
              "", "## Completeness", "",
@@ -136,7 +136,7 @@ def main():
              f"of {sum(r['processed'] for r in rows)}",
              f"- RULER evaluate.py cross-check: {len(mismatch)} score mismatches, "
              f"{len(no_official)} rows without an evaluate.py result",
-             f"- KV cache check (max |logit diff| / argmax agree / max choice gap): "
+             "- KV cache check (max |logit diff| / argmax agree / max choice gap): "
              + (", ".join(f"{d['max_abs_logit_diff']:.3f}/{d['argmax_agree']}/{d.get('max_choice_gap', float('nan')):.3f}" for _, d in kv[:20])
                 + (" …" if len(kv) > 20 else "") if kv else "none"),
              "", "## Errors", ""]
@@ -148,7 +148,7 @@ def main():
     if final_tags:
         cdir = out / "checkpoints" / final_tags[0]
         for sfile in sorted(cdir.glob("seq*/*.jsonl")):
-            recs = [json.loads(l) for l in sfile.read_text().splitlines()][:2]
+            recs = [json.loads(line) for line in sfile.read_text().splitlines()][:2]
             data_dir = next((d["dir"] for d in meta.get("data", [])
                              if f"seq{d['max_seq_length']}" == sfile.parent.name), None)
             lines.append(f"### {final_tags[0]} / {sfile.parent.name} / {sfile.stem}")

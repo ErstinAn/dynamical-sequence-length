@@ -12,8 +12,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (  # noqa: E402
-    DEFAULT_TASKS, Tokenizer, build_trainer_config, check_checkpoint_tokenizer, read_checkpoint_list,
-    ruler_task_configs, tokenizer_fingerprint,
+    DEFAULT_TASKS,
+    Tokenizer,
+    build_trainer_config,
+    check_checkpoint_tokenizer,
+    read_checkpoint_list,
+    ruler_task_configs,
+    tokenizer_fingerprint,
 )
 
 

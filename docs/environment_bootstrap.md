@@ -140,7 +140,7 @@ Do not use `--system-site-packages`.
 
 ## 5. Install the locked runtime
 
-First obtain the exact delivery source version from [the main guide](codebase_kick_off/getting_started.md).
+Use the portable checkout from [the main guide](codebase_kick_off/getting_started.md).
 Run these commands from that repository root:
 
 ```bash
@@ -231,5 +231,3 @@ Require `CUDA_CHECK_PASSED` and the expected number of allocated GPUs.
 If the check fails, compare the driver with the CUDA runtime requirement.
 Check Slurm GPU allocation and `CUDA_VISIBLE_DEVICES` next.
 Do not run training on a login node.
-
-The [environment verification record](reports/fresh_environment_20261118.md) lists the tested versions, commands, and installation times.

@@ -50,7 +50,7 @@ class LongDocumentDataset(IterableDataset, Stateful):
                     or not np.array_equal(np.sort(order), np.arange(count))):
                 raise ValueError("Document order must contain every split document exactly once")
             self.document_order = order
-        self.minimum_length = manifest["selection"]["minimum_llama3_tokens"]
+        self.minimum_length = manifest["selection"]["minimum_tokens"]
         self.tokenizer_sha256 = manifest["tokenizer_sha256"]
         self.vocab_size = manifest["tokenizer"]["vocab_size"]
         self.bos = manifest["tokenizer"]["bos_id"]
@@ -203,7 +203,7 @@ class LongDocumentDataLoader(ParallelAwareDataloader):
 
     @dataclass(kw_only=True, slots=True)
     class Config(HuggingFaceTextDataLoader.Config):
-        dataset: str = "fineweb_edu_long"
+        dataset: str = "packed_text"
         split: str = "train"
         expected_manifest_sha256: str = ""
         packing: str = "none"
@@ -220,7 +220,8 @@ class LongDocumentDataLoader(ParallelAwareDataloader):
         dataset_type = self.dataset_type
         if config.packing == "stream":
             from torchtitan_dynamic_seq_len.data.packed_documents import (
-                PackedDocumentDataset, PackedDocumentBatchDataset,
+                PackedDocumentBatchDataset,
+                PackedDocumentDataset,
             )
             dataset_type = PackedDocumentBatchDataset if self.dynamic_batches else PackedDocumentDataset
         dataset = dataset_type(config.dataset_path, split=config.split, seq_len=seq_len,
@@ -255,7 +256,7 @@ class LongDocumentBatchDataLoader(LongDocumentDataLoader):
 
     @dataclass(kw_only=True, slots=True)
     class Config(DynamicSeqBSDataLoader.Config):
-        dataset: str = "fineweb_edu_long"
+        dataset: str = "packed_text"
         split: str = "train"
         expected_manifest_sha256: str = ""
         packing: str = "none"

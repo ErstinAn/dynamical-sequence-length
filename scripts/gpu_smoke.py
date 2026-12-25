@@ -23,9 +23,9 @@ def run(command, path, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", type=Path, required=True,
+    parser.add_argument("--profile", type=Path,
                         help="JSON with microbatches mapping sequence length to measured microbatch.")
-    parser.add_argument("--assets", type=Path, required=True)
+    parser.add_argument("--assets", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--nproc", type=int, help="Override the GPU count from the smoke YAML.")
     parser.add_argument("--probe", action="store_true",
@@ -37,19 +37,32 @@ def main():
         args.nproc = original.get("num_gpus")
     if type(args.nproc) is not int or args.nproc < 1:
         parser.error("Set num_gpus in the smoke YAML or pass a positive --nproc.")
+    args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=False)
-    env = {**os.environ, "DYNAMIC_SEQ_LEN_ASSETS": str(args.assets.resolve()),
-           "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    if args.assets:
+        env["DYNAMIC_SEQ_LEN_ASSETS"] = str(args.assets.resolve())
+    lengths = original["fixed"]["seq_len_scheduler.lengths"]
+    if (len(lengths) != 4 or original["fixed"]["seq_len_scheduler.boundaries"] != [2, 4, 6]
+            or original["fixed"]["validator.freq"] != 8 or not original["fixed"]["smoke_test"]):
+        parser.error("Smoke needs four two-step stages and validator.freq=8")
+    if args.probe and args.profile is None:
+        args.profile = args.output / "profile.json"
     if args.probe:
         run([sys.executable, str(ROOT / "scripts/probe_microbatch.py"),
              "--config", str(args.config.resolve()), "--dp-degree", str(args.nproc),
              "--output", str(args.profile.resolve())], args.output / "microbatch-probe.txt", env)
-    profile = json.loads(args.profile.read_text())
     global_batch = original["fixed"]["training.global_batch_size"]
-    if (profile.get("status") != "passed" or profile.get("target_dp_degree") != args.nproc
+    if args.profile:
+        profile = json.loads(args.profile.read_text())
+    else:
+        profile = dict(status="configured", target_dp_degree=args.nproc, global_batch_size=global_batch,
+                       microbatches={str(length): original["fixed"]["training.local_batch_size"]
+                                     for length in lengths})
+    if ((args.profile and profile.get("status") != "passed") or profile.get("target_dp_degree") != args.nproc
             or profile.get("global_batch_size") != global_batch):
-        raise ValueError("Use a passed GPU profile for the requested DP degree and global batch size.")
-    microbatches = [int(profile["microbatches"][str(length)]) for length in (2048, 4096, 8192, 16384)]
+        raise ValueError("Use a compatible GPU profile for the requested DP degree and global batch size.")
+    microbatches = [int(profile["microbatches"][str(length)]) for length in lengths]
     if any(micro < 1 or global_batch % (args.nproc * micro) for micro in microbatches):
         raise ValueError(f"Each microbatch times GPU count must divide the global batch of {global_batch}.")
     original["fixed"].update({
@@ -69,7 +82,8 @@ def main():
         path = args.output / (case + ".yaml")
         path.write_text(yaml.safe_dump(config, sort_keys=False))
         command = [sys.executable, str(ROOT / "scripts/train.py"), str(path), "--nproc", str(args.nproc)]
-        run([*command, "--dry-run"], args.output / f"{case}-plan.txt", env)
+        if case == "uninterrupted":
+            run([*command, "--dry-run"], args.output / "plan.txt", env)
         run([*command, *(["--stop-after-checkpoint", "4"] if case == "recovered" else [])],
             args.output / f"{case}-train.txt", env)
         children = list((args.output / "runs" / config["name"]).iterdir())

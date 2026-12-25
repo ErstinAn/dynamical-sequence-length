@@ -1,85 +1,104 @@
-# Prepare and resume a formal run
+# Prepare a run and restore a checkpoint
 
-Use this procedure after the [target-server smoke test](codebase_kick_off/getting_started.md) passes on the requested layout.
-Smoke and each formal run use one node with eight H200 GPUs by default.
-Work from the repository root with the same Python environment.
-Keep the tracked code and configuration files unchanged.
+Complete [setup and smoke](codebase_kick_off/getting_started.md) for the target model,
+data and hardware first. Work from the checkout root with the same exported storage paths.
+Keep private experiment YAML under `local/`.
 
-Use a launch prompt from [`sl_schedule_docs/Dec_6_sl_schedule`](sl_schedule_docs/Dec_6_sl_schedule) with the agreed experiment document.
-Do not submit a formal run from the smoke settings.
+## Model and data
 
-Store generated configurations in `local/generated_configs/`.
-Keep only `configs/smoke.yaml` under `configs/`.
-Use `torchtitan_config: llama3_1b` and `smoke_test: false` for formal runs.
-Verify online W&B access to the formal project before submission and inside the job. [Credential setup](codebase_kick_off/getting_started.md#verify-wb-access)
-Reuse the verified smoke data and tokenizer. Formal training with these files needs no Hugging Face login.
+Copy [configs/smoke.yaml](../configs/smoke.yaml). The following fields bind the assets
+prepared by `scripts/prepare_data.py` to the training configuration.
 
-Specify these settings explicitly:
-
-| Fields | Required decision |
+| YAML field | Meaning |
 |---|---|
-| `token_budget`, `training.steps` | Exact budget and the first complete final step that reaches it |
-| `training.seq_len` | Context capacity for validation and every scheduled training length |
-| `training.global_batch_size`, `training.local_batch_size` | Initial global batch and measured microbatch |
-| `seq_len_scheduler.*` | Sequence lengths, boundaries, and schedule kind |
-| `batch_size_scheduler.*` | Global batch schedule |
-| `microbatch_scheduler.*` | Measured microbatches for the target GPU and DP degree |
-| `optimizer.learning_rate`, `lr_scheduler.*` | Agreed learning rate and schedule |
-| `validator.freq` | Steps between complete fixed validations |
+| `model.id`, `model.revision` | HF repository and commit for config, tokenizer and optional weights |
+| `model.initialization` | `pretrained` loads model weights once with a new optimizer. `random` uses the architecture and paired tokenizer with TorchTitan initialization |
+| `model.attention` | `varlen` or `flex`, both with document isolation |
+| `dataset.id`, `dataset.revision`, `dataset.subset` | HF dataset, commit and optional subset |
+| `dataset.train_split`, `dataset.validation_split` | Separate splits for training and validation |
+| `dataset.text_column` | String field with one document per row |
+| `dataset.max_documents` | Optional cap per split for a short smoke. Remove the smoke cap for full data |
+| `validation.length`, `validation.windows` | Size and count of frozen validation windows |
+| `validation.seed` | Optional seed to sample packed windows without replacement. Omit for the stream prefix |
+| `paths.bundle` | New, shared directory for one asset specification |
+| `paths.dump_root` | Shared run storage |
 
-The data stream is finite.
-The training manifest contains 1,348,067 documents and 30,000,004,070 raw text tokens.
-The raw count excludes beginning-of-document and end-of-document tokens.
-Nominal token budget is not identical to an epoch count or the original document token total.
-Packing boundaries, special tokens, and final windows affect that relationship.
-Preserve the document members and reading order across schedule comparisons.
+For local JSONL replace the complete dataset section with the following mapping.
 
-Do not silently repeat the dataset after exhaustion.
-
-For a constant global batch and length, calculate steps as `ceil(budget / (global_batch * sequence_length))`.
-For changing schedules, sum each step's product until the first complete step reaches the budget.
-The approximately 20B budget consumes only part of this finite dataset.
-Its exact document position depends on the schedules and DP partition.
-
-Run this command from the repository root:
-
-```bash
-python scripts/train.py local/generated_configs/experiment.yaml \
-  --nproc 8 --dry-run
+```yaml
+dataset:
+  files:
+    train: /shared/data/train.jsonl
+    validation: /shared/data/validation.jsonl
+  text_column: text
 ```
 
-Require ten distinct save steps at nominal thresholds 10%, 20%, through 100%.
-The planner uses the first complete step that reaches each threshold.
-It reports any excess above the threshold.
-It rejects schedules that cross multiple thresholds in one step.
-Keep all ten complete states.
-Do not implement this rule as retention of the ten most recent checkpoints.
+Prepare a new bundle after changing a model, tokenizer, dataset or validation split.
+The snapshot keeps its content fingerprints and the normalized experiment settings.
+Reuse the same prepared data for schedule comparisons. The reader traverses the finite
+training split in source order. The example cap is too small for a formal run.
+Leave room for document boundaries and incomplete microbatches on each data-parallel rank.
 
-Check runtime, storage, and sweep scope against the agreed budget. Reuse the verified smoke allocation by default.
-Estimate training time separately for each sequence length and batch setting.
-Multiply measured seconds per step by the planned steps for that setting.
-Add all phase times, complete validation events, checkpoint saves, and process initialization.
-Treat estimates from two steps per length as preliminary.
+## Budget and schedule
 
-After agreement, run the same command inside the eight-GPU job and remove `--dry-run`.
-The dry run checks configuration settings only. The current launcher starts its workers on a single host.
-Append `--index <INDEX>` to select a point from an agreed YAML sweep.
+Set `torchtitan_config: portable`, `fixed.smoke_test: false`, a unique name and
+the intended W&B project. Set a learning rate and schedule, step count, and batch sizes.
+Use the [schedule archive](sl_schedule_docs/) as reference material for the schedule
+math. The archived model and validation experiments require their original assets.
 
-The run directory is `<DUMP_ROOT>/<NAME>/<EXPERIMENT_ID>`.
-It contains the configuration, command, source hash, token plan, and W&B segment records.
-Checkpoint directories are `checkpoint/step-<STEP>/` within that run directory.
-Each checkpoint contains model, optimizer, learning rate scheduler, counters, and data reader state.
+- In token mode one update costs global batch times training length. Set `token_budget`.
+- In FLOPs mode remove `token_budget` and set `progress_mode: flops`, `flops_budget`,
+  `flops_c1` and `flops_c2` for this architecture. Each step costs
+  `batch * (flops_c1 * length + flops_c2 * length**2)`.
+- Set `training.steps` to the first complete step reaching the budget. The plan must
+  give ten distinct checkpoint steps at 10% through 100%. Keep the full states.
+- Set `training.seq_len` to cover all training and validation lengths within the
+  model context. Use lengths divisible by eight. Match the initial global batch and
+  local batch to the first step of the two corresponding schedules.
+- Check both sides of each boundary. At every step the accumulation count must equal
+  `global_batch / (num_gpus * microbatch)` and be a positive integer. For a boundary
+  at step b, step b+1 uses the new value. Compare the dry-run plan with the chosen
+  schedule before submitting.
+- Set `validator.freq` for step-based validation or `validator.token_intervals` for
+  equal budget intervals. Every validation covers the same frozen windows.
 
-To resume an interrupted run, use the same code, environment, node layout, and DP degree.
-Use the recovery command verified during smoke. Pass the original run directory to `--resume-dir`.
+## Launch and resume
 
-Do not supply replacement schedules or microbatches.
-The launcher checks recorded source and configuration hashes.
-To resume a run created before this cleanup, use the original checkout for that run.
-It resumes the latest checkpoint with DCP metadata.
-It rejects a run that already contains its final checkpoint.
+Use the site arguments from the [submission guide](codebase_kick_off/getting_started.md#submit-and-verify-the-allocation).
+Choose walltime, memory and GPU count for the actual run. Change the one-GPU template
+settings where needed. The launcher runs one local worker per visible requested GPU.
 
-Each recovery creates a new W&B run segment in the same experiment group.
-The new segment uses the restored token count for its first updates.
-This preserves earlier history when the checkpoint precedes the last uploaded step.
-Use `segment-*.json` to identify W&B run IDs and recovery steps.
+```bash
+CONFIG=local/experiment.yaml
+python scripts/prepare_data.py "$CONFIG"
+python scripts/train.py "$CONFIG" --dry-run
+sbatch "${site[@]}" cluster/run.sbatch scripts/train.py "$CONFIG"
+```
+
+Use `--index N` to select a YAML sweep point. Each run saves its resolved
+`experiment.yaml`, command, plan and checkpoint directories in
+`<dump_root>/<name>/<run_id>/`. To resume an interrupted run from its last
+complete distributed checkpoint, keep the source, bundle, run directory,
+configuration and worker count unchanged.
+
+```bash
+python scripts/train.py --resume-dir "$RUN_DIR" --dry-run
+sbatch "${site[@]}" cluster/run.sbatch scripts/train.py --resume-dir "$RUN_DIR"
+```
+
+Resume restores optimizer, data cursor, progress and scheduler state. The original
+HF weights are only used for the initial start. Keep the old checkout for runs made
+before the portable branch. For evaluation alone copy the complete DCP step folder
+including .metadata, the parent run's command.txt and experiment.yaml, and the paired
+tokenizer files. See [RULER](../scripts/ruler/README.md).
+
+## Gradient measurements
+
+`grad_var` and `seq_grad` are separate fixed-length builders, available through
+`torchtitan_config`. Use their own settings under `fixed` and omit the dynamic
+schedulers, milestone budget and smoke flags. They share the model and validation
+assets with the main entry. Both use FlexAttention. X sampling requires individual
+documents long enough for the requested windows. Sequence probes use packed training
+with a constant learning rate. Check the [X configuration](../torchtitan_dynamic_seq_len/grad_var/monitor.py)
+and [sequence-gradient configuration](../torchtitan_dynamic_seq_len/seq_grad/monitor.py).
+The dynamic smoke and its resume command apply only to the portable training entry.

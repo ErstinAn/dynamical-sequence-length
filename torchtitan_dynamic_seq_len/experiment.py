@@ -1,4 +1,4 @@
-"""Main entry for the native-vocabulary, randomly initialized Llama3 1B experiment."""
+"""Dynamic sequence training with a prepared HF model and text corpus."""
 
 import json
 import os
@@ -10,12 +10,13 @@ from torchtitan.components.loss import ChunkedLossWrapper, CrossEntropyLoss
 from torchtitan.components.lr_scheduler import LRSchedulersContainer
 from torchtitan.config import DebugConfig, TrainingConfig
 from torchtitan.distributed.activation_checkpoint import SelectiveAC
-from torchtitan.models.llama3 import model_registry
 from torchtitan.tools.logging import logger
 
+from torchtitan_dynamic_seq_len.assets import assets, initialization
 from torchtitan_dynamic_seq_len.data.fixed_validation import FixedBudgetValidator
 from torchtitan_dynamic_seq_len.data.long_documents import LongDocumentBatchDataLoader
 from torchtitan_dynamic_seq_len.dynamic_seq_bs.trainer import DynamicSeqBSTrainer
+from torchtitan_dynamic_seq_len.models import model_spec
 from torchtitan_dynamic_seq_len.optimizer import ExperimentOptimizers
 from torchtitan_dynamic_seq_len.token_metrics import TokenMetricsProcessor
 from torchtitan_dynamic_seq_len.token_progress import (
@@ -24,9 +25,6 @@ from torchtitan_dynamic_seq_len.token_progress import (
     progress_increment,
     validate_progress_mode,
 )
-
-DATASET_SHA256 = "4bf6946f7b7f7cbad0799746519baaa9ef2518f974d2239a8df2f184db004806"
-VALIDATION_SHA256 = "eb2faf62a36e324d07e08da73170e1268182cdfea1f38352362b86232f47155b"
 
 
 class ExperimentValidator(FixedBudgetValidator):
@@ -95,12 +93,25 @@ class SequenceExperimentTrainer(DynamicSeqBSTrainer):
             self.metrics.x_axis = "n_flops_seen" if self.progress_mode == "flops" else "n_tokens_seen"
 
         def validate_dynamic(self):
-            if (not self.validator.enable or self.validator.eval_seq_len != 16384
-                    or self.validator.token_budget != 15335424):
-                raise ValueError("Keep all 936 fixed validation windows at length 16384.")
+            root, info, val = assets()
+            if (not self.validator.enable or self.validator.eval_seq_len != val["sequence_length"]
+                    or self.validator.token_budget != val["token_budget"]
+                    or Path(self.validator.artifact_path) != root / "validation"):
+                raise ValueError("Use the validation settings in the prepared bundle")
             if (self.dataloader.packing != "stream" or self.dataloader.infinite
-                    or self.dataloader.expected_manifest_sha256 != DATASET_SHA256):
-                raise ValueError("Keep the fixed dataset identity, finite ordered stream, and packing protocol.")
+                    or Path(self.dataloader.dataset_path) != root
+                    or self.dataloader.expected_manifest_sha256 != info["hashes"]["manifest.json"]
+                    or val["source"]["manifest_sha256"] != self.dataloader.expected_manifest_sha256):
+                raise ValueError("The dataset, validation split or packing policy changed")
+            if self.validator.eval_seq_len > self.training.seq_len:
+                raise ValueError("training.seq_len must also cover the validation length")
+            if self.training.seq_len > info["hf"]["max_position_embeddings"]:
+                raise ValueError("Training length exceeds model context")
+            if Path(self.hf_assets_path) != root / "model":
+                raise ValueError("Use the paired model tokenizer")
+            if any(getattr(self.checkpoint, key) != value
+                   for key, value in initialization(root, info).items()):
+                raise ValueError("Checkpoint initialization differs from the selected model")
             if not self.metrics.enable_wandb or not isinstance(self.metrics, TokenMetricsProcessor.Config):
                 raise ValueError("The main experiment requires W&B and TokenMetricsProcessor.")
             if not isinstance(self.checkpoint, TokenCheckpointManager.Config):
@@ -118,11 +129,9 @@ class SequenceExperimentTrainer(DynamicSeqBSTrainer):
                 if self.validator.token_intervals:
                     raise ValueError("Smoke uses step-based validation. Set validator.token_intervals to zero.")
                 actual_lengths = [lengths.length_for_step(s) for s in range(1, self.training.steps + 1)]
-                if actual_lengths != [2048, 2048, 4096, 4096, 8192, 8192, 16384, 16384]:
-                    raise ValueError("Smoke lengths must be 2048, 4096, 8192, 16384, each for two steps.")
                 global_batch = self.training.global_batch_size
-                if global_batch != 256 or any(batches.value_for_step(s) != global_batch for s in range(1, 9)):
-                    raise ValueError("Each smoke update requires a global batch size of 256.")
+                if any(batches.value_for_step(s) != global_batch for s in range(1, 9)):
+                    raise ValueError("The smoke requires constant global batch size")
                 return TokenPlan.smoke((global_batch * length for length in actual_lengths), self.token_budget)
             shapes = [(batches.value_for_step(step), lengths.length_for_step(step))
                       for step in range(1, self.training.steps + 1)]
@@ -154,8 +163,8 @@ class SequenceExperimentTrainer(DynamicSeqBSTrainer):
                 f"({c1} * seq_len + {c2} * seq_len**2). flops_budget={self.token_plan.budget}. "
                 "n_tokens_seen is still logged.")
         super().__init__(config)
-        if self.validator.artifact.manifest_sha256 != VALIDATION_SHA256:
-            raise ValueError("Validation windows differ from the fixed 936-window artifact.")
+        if self.validator.artifact.manifest_sha256 != assets()[1]["hashes"]["validation/manifest.json"]:
+            raise ValueError("Validation windows differ from the prepared artifact.")
         self._attach_progress_metrics()
 
     def _attach_progress_metrics(self):
@@ -230,27 +239,26 @@ class SequenceExperimentTrainer(DynamicSeqBSTrainer):
         return super().should_continue_training() and (not stop or self.step < stop)
 
 
-def llama3_1b() -> SequenceExperimentTrainer.Config:
-    """Keep upstream 1B definitions and the data package's fixed training protocol."""
-    assets = Path(os.environ.get("DYNAMIC_SEQ_LEN_ASSETS", Path(__file__).resolve().parents[1] / "assets"))
-    dataset = assets / "data/fineweb_edu_long_30b_shuffled_v1"
+def portable() -> SequenceExperimentTrainer.Config:
+    root, info, val = assets()
+    model = info["spec"]["model"]
     config = SequenceExperimentTrainer.Config(
-        model_spec=model_registry("1B", attn_backend="varlen"),
-        hf_assets_path=str(assets / "hf/llama3-tokenizer"),
-        loss=ChunkedLossWrapper.Config(num_chunks=32,
-                loss_fn=CrossEntropyLoss.Config(global_vocab_size=128256)),
+        model_spec=model_spec(info["hf"], model.get("attention", "varlen")),
+        hf_assets_path=str(root / "model"),
+        loss=ChunkedLossWrapper.Config(num_chunks=8,
+                loss_fn=CrossEntropyLoss.Config(global_vocab_size=info["hf"]["vocab_size"])),
         optimizer=ExperimentOptimizers.Config(method="adamw"),
         dataloader=LongDocumentBatchDataLoader.Config(
-            dataset_path=str(dataset), expected_manifest_sha256=DATASET_SHA256,
+            dataset_path=str(root), expected_manifest_sha256=info["hashes"]["manifest.json"],
             packing="stream", infinite=False, pin_memory=True),
         training=TrainingConfig(steps=0, local_batch_size=1, global_batch_size=-1,
-                                seq_len=16384, max_norm=1.0),
+                                seq_len=val["sequence_length"], max_norm=1.0),
         lr_scheduler=LRSchedulersContainer.Config(),
         metrics=TokenMetricsProcessor.Config(log_freq=1),
         validator=ExperimentValidator.Config(
-            enable=True, artifact_path=str(dataset / "validation"),
-            token_budget=15335424, eval_seq_len=16384, eval_local_batch_size=2),
-        checkpoint=TokenCheckpointManager.Config(),
+            enable=True, artifact_path=str(root / "validation"),
+            token_budget=val["token_budget"], eval_seq_len=val["sequence_length"], eval_local_batch_size=2),
+        checkpoint=TokenCheckpointManager.Config(**initialization(root, info)),
         activation_checkpoint=SelectiveAC.Config(),
         debug=DebugConfig(seed=42, deterministic=False),
     )

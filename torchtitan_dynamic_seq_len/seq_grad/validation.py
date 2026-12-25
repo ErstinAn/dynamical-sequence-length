@@ -15,7 +15,7 @@ class SeqGradValidator(FixedBudgetValidator):
         # and expands RoPE storage before any training or validation forward.
         kwargs['seq_len'] = max(kwargs['seq_len'], config.eval_seq_len)
         super().__init__(config, **kwargs)
-        if self.artifact is not None and config.dataloader.dataset == 'fineweb_edu_long':
+        if self.artifact is not None and config.dataloader.dataset == 'packed_text':
             source = self.artifact.manifest['source']
             expected = config.dataloader.expected_manifest_sha256
             if source.get('split') != 'validation' or (expected and source.get('manifest_sha256') != expected):

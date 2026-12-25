@@ -179,7 +179,7 @@ In the config: `seq_len_scheduler.kind = increasing`, `seq_len_scheduler.boundar
 
 ### Global batch size
 
-The trainer (`DynamicSeqBSTrainer`) takes the global batch of each update from `batch_size_scheduler`, independently of the sequence-length schedule. Before writing the config, read `batch_size_scheduler`, `_set_batch_step`, and `dataloader.set_batch_shape` in the repository, and run `tests.test_dynamic_seq_bs`. The trainer enforces these constraints (a violation is an error):
+The trainer (`DynamicSeqBSTrainer`) takes the global batch of each update from `batch_size_scheduler`, independently of the sequence-length schedule. Before writing the config, read `batch_size_scheduler`, `_set_batch_step`, and `dataloader.set_batch_shape` in the repository, and verify batch, length and accumulation on both sides of each boundary as described in the formal run guide. The trainer enforces these constraints (a violation is an error):
 
 1. every update's global batch is divisible by `dp * microbatch` (gradient accumulation `A = global_batch // (dp * microbatch)` is recomputed every update);
 2. `training.global_batch_size` equals the batch of the first update, and `training.local_batch_size` equals the micro-batch of the first update;

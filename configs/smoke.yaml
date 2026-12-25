@@ -1,10 +1,25 @@
-# Replace conservative microbatches with measured values from the target GPU probe.
-# Smoke saves at steps 2, 4, 6, and 8. Formal runs retain ten token milestones.
-name: llama3-1b-sequence-smoke
-torchtitan_config: llama3_1b
-num_gpus: 8
+name: smollm2-wikitext
+torchtitan_config: portable
+num_gpus: 1
 paths:
+  bundle: ${ASSETS_DIR}/smollm2-wikitext
   dump_root: ${OUTPUT_ROOT}
+model:
+  id: HuggingFaceTB/SmolLM2-135M
+  revision: 93efa2f097d58c2a74874c7e644dbc9b0cee75a2
+  initialization: pretrained
+  attention: varlen
+dataset:
+  id: Salesforce/wikitext
+  revision: b08601e04326c79dfdd32d625aee71d232d685c3
+  subset: wikitext-2-raw-v1
+  train_split: train
+  validation_split: validation
+  text_column: text
+  max_documents: 2048
+validation:
+  length: 256
+  windows: 8
 wandb:
   enabled: true
   entity: dynamic_seq_length
@@ -12,28 +27,27 @@ wandb:
   mode: online
 fixed:
   smoke_test: true
-  token_budget: 15728640
+  token_budget: 7680
   training.steps: 8
-  training.seq_len: 16384
-  training.global_batch_size: 256
-  training.local_batch_size: 1
+  training.seq_len: 512
+  training.global_batch_size: 4
+  training.local_batch_size: 2
   training.dtype: float32
   training.mixed_precision_param: bfloat16
   training.mixed_precision_reduce: float32
   seq_len_scheduler.kind: increasing
-  seq_len_scheduler.lengths: [2048, 4096, 8192, 16384]
+  seq_len_scheduler.lengths: [64, 128, 256, 512]
   seq_len_scheduler.boundaries: [2, 4, 6]
   batch_size_scheduler.kind: constant
-  batch_size_scheduler.batch_size: 256
+  batch_size_scheduler.batch_size: 4
   microbatch_scheduler.kind: constant
-  microbatch_scheduler.batch_size: 1
-  # Smoke-only LR. The formal learning rate and sweep await the experiment document.
-  optimizer.learning_rate: 0.0001
+  microbatch_scheduler.batch_size: 2
+  optimizer.learning_rate: 0.00001
   lr_scheduler.warmup_steps: 0
   lr_scheduler.decay_type: linear
   lr_scheduler.min_lr_factor: 1.0
   validator.freq: 8
-  validator.eval_local_batch_size: 1
+  validator.eval_local_batch_size: 2
   metrics.log_freq: 1
   metrics.disable_color_printing: true
   debug.seed: 42
