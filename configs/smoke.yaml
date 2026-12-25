@@ -46,7 +46,8 @@ fixed:
   lr_scheduler.warmup_steps: 0
   lr_scheduler.decay_type: linear
   lr_scheduler.min_lr_factor: 1.0
-  validator.freq: 8
+  validator.length_mode: both
+  validator.freq: 1
   validator.eval_local_batch_size: 2
   metrics.log_freq: 1
   metrics.disable_color_printing: true

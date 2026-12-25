@@ -7,7 +7,8 @@ from torchtitan.components.metrics import WandBLogger
 from torchtitan_dynamic_seq_len.dynamic_seq_bs.metrics import DynamicSeqBSMetricsProcessor
 
 LOSS_KEYS = ("loss_metrics/global_avg_loss", "loss_metrics/global_max_loss",
-             "validation_metrics/loss")
+             "validation_metrics/loss", "validation_metrics/loss_fixed",
+             "validation_metrics/loss_aligned")
 X_AXES = ("n_tokens_seen", "n_flops_seen")
 
 

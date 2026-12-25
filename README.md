@@ -23,7 +23,10 @@ a BOS and EOS. A document start resets positions to zero. Varlen or Flex attenti
 isolates each fragment and applies causal attention inside it. The label for predicting
 the next document's BOS is ignored, as are padded targets. The final token of a window
 can still predict a token in the next window of the same document. Validation uses
-a frozen set of packed windows and counts only valid labels.
+a frozen set of packed windows and counts only valid labels. By default the main
+trainer logs both `validation_metrics/loss_fixed` at the frozen window length and
+`validation_metrics/loss_aligned` at the last completed update's training length.
+Use [fixed-length loss](docs/formal_training.md#validation-lengths) to compare schedules.
 
 The [schedule archive](docs/sl_schedule_docs/) contains historical experiment designs.
 Its model names, data references, budgets and submission settings describe earlier runs.

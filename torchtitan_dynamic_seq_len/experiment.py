@@ -4,6 +4,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import torch.distributed as dist
 from torchtitan.components.loss import ChunkedLossWrapper, CrossEntropyLoss
@@ -30,12 +31,23 @@ from torchtitan_dynamic_seq_len.token_progress import (
 class ExperimentValidator(FixedBudgetValidator):
     @dataclass(kw_only=True, slots=True)
     class Config(FixedBudgetValidator.Config):
+        length_mode: Literal["fixed", "both"] = "fixed"
+        """In both mode also evaluate the length of the last completed update."""
         token_intervals: int = 0
         """Positive values select equally spaced token targets, including a baseline at zero."""
 
     def should_validate(self, step):
         # The trainer evaluates token targets before the checkpoint at the same step.
         return not self.config.token_intervals and super().should_validate(step)
+
+    def _validate(self, model_parts, step, *, extra_metrics=None):
+        length = None
+        if self.config.length_mode == "both":
+            # The baseline has no completed update. Use the first scheduled length.
+            length = self.seq_len_scheduler.length_for_step(max(1, step))
+        return super()._validate(
+            model_parts, step, extra_metrics=extra_metrics, aligned_length=length
+        )
 
     def validate_milestone(self, model_parts, milestone, dump_folder):
         path = Path(dump_folder) / "validation" / f"point-{milestone.index:03d}.json"
@@ -163,6 +175,7 @@ class SequenceExperimentTrainer(DynamicSeqBSTrainer):
                 f"({c1} * seq_len + {c2} * seq_len**2). flops_budget={self.token_plan.budget}. "
                 "n_tokens_seen is still logged.")
         super().__init__(config)
+        self.validator.seq_len_scheduler = self.seq_len_scheduler
         if self.validator.artifact.manifest_sha256 != assets()[1]["hashes"]["validation/manifest.json"]:
             raise ValueError("Validation windows differ from the prepared artifact.")
         self._attach_progress_metrics()
@@ -256,7 +269,7 @@ def portable() -> SequenceExperimentTrainer.Config:
         lr_scheduler=LRSchedulersContainer.Config(),
         metrics=TokenMetricsProcessor.Config(log_freq=1),
         validator=ExperimentValidator.Config(
-            enable=True, artifact_path=str(root / "validation"),
+            enable=True, length_mode="both", artifact_path=str(root / "validation"),
             token_budget=val["token_budget"], eval_seq_len=val["sequence_length"], eval_local_batch_size=2),
         checkpoint=TokenCheckpointManager.Config(**initialization(root, info)),
         activation_checkpoint=SelectiveAC.Config(),

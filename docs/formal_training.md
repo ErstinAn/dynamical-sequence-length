@@ -62,6 +62,34 @@ math. The archived model and validation experiments require their original asset
 - Set `validator.freq` for step-based validation or `validator.token_intervals` for
   equal budget intervals. Every validation covers the same frozen windows.
 
+## Validation lengths
+
+The portable trainer defaults to `validator.length_mode: both` under `fixed`.
+Set it to `fixed` to skip the extra evaluation. Changing this setting does not require
+preparing new data. Choose the mode before launching a run.
+
+| W&B metric | Context length |
+|---|---|
+| `validation_metrics/loss_fixed` | The prepared `validation.length`. The original `validation_metrics/loss` is an alias for this value. |
+| `validation_metrics/loss_aligned` | The last completed update's training length. A baseline at step zero uses the first update's length. |
+
+Both measure summed negative log likelihood divided by the same number of valid
+targets. Each pass uses the same labels, including masked boundaries and lookahead
+targets. Equal lengths share one pass. Compare schedules using `loss_fixed` at the
+same progress point. A change in `loss_aligned` can reflect a context length change.
+
+Shorter lengths split each frozen window separately. The last piece is padded and
+its padding labels are ignored. Longer lengths group the frozen tokens in order.
+Attention continues across an original window edge only for adjacent samples from
+the same document. Gaps in a sampled population always reset context. Positions
+restart at every document and each new window.
+
+Under `validation_metrics/`, check `seq_len_fixed`, `seq_len_aligned`, `num_sequences`,
+`num_sequences_aligned`, `evaluated_tokens` and `evaluated_tokens_aligned`.
+The two token counts must match. The evaluation batch size applies to both lengths,
+so size it for the longest window. Budget-based validation also saves both losses
+in the run's `validation/point-*.json` files.
+
 ## Launch and resume
 
 Use the site arguments from the [submission guide](codebase_kick_off/getting_started.md#submit-and-verify-the-allocation).

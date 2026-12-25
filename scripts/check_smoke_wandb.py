@@ -46,20 +46,29 @@ def metric_axes(raw_config):
     return axes
 
 
-def check_run(api, entity, project, segment, final_step, nproc, global_batch, lengths, windows, targets):
+def check_run(api, entity, project, segment, final_step, nproc, global_batch, lengths,
+              validation_manifest, freq, mode):
+    windows = validation_manifest["num_sequences"]
+    targets = validation_manifest["token_budget"]
+    fixed_length = validation_manifest["sequence_length"]
     tokens = list(accumulate(global_batch * length for length in lengths))
     run_id = segment["wandb_run_id"]
     run = api.run(f"{entity}/{project}/{run_id}")
     require(run.state == "finished", f"W&B run {run_id} is {run.state}.")
     axes = metric_axes(run.rawconfig)
     loss_names = []
-    for key in LOSS_KEYS:
+    keys = list(LOSS_KEYS)
+    if mode is not None or any(k.endswith("validation_metrics/loss_fixed") for k in axes):
+        keys.append("validation_metrics/loss_fixed")
+        if mode != "fixed":
+            keys.append("validation_metrics/loss_aligned")
+    for key in keys:
         matches = [name for name in axes if name == key or name.endswith("/" + key)]
         require(len(matches) == 1, f"Expected one uploaded definition for {key} in {run_id}.")
         loss_names.append(matches[0])
     prefix = loss_names[0][: -len(LOSS_KEYS[0])]
     require(
-        all(name == prefix + key for name, key in zip(loss_names, LOSS_KEYS)),
+        all(name == prefix + key for name, key in zip(loss_names, keys)),
         f"Loss metric prefixes differ in {run_id}.",
     )
     token_key = prefix + "n_tokens_seen"
@@ -77,6 +86,10 @@ def check_run(api, entity, project, segment, final_step, nproc, global_batch, le
         prefix + "valid_tokens_per_step",
         prefix + "validation_metrics/evaluated_tokens",
         prefix + "validation_metrics/num_sequences",
+        prefix + "validation_metrics/seq_len_fixed",
+        prefix + "validation_metrics/seq_len_aligned",
+        prefix + "validation_metrics/num_sequences_aligned",
+        prefix + "validation_metrics/evaluated_tokens_aligned",
     }
     rows = [
         {key: value for key, value in row.items() if key in selected}
@@ -125,7 +138,7 @@ def check_run(api, entity, project, segment, final_step, nproc, global_batch, le
         previous_valid = valid
         losses[step] = values
     # Preserve TorchTitan's native step1-or-frequency validation rule.
-    validation_steps = [step for step in expected if step == 1 or step % 8 == 0]
+    validation_steps = [step for step in expected if step == 1 or step % freq == 0]
     require(
         len(validation) == len(validation_steps), f"Incorrect validation row count in {run_id}."
     )
@@ -143,7 +156,27 @@ def check_run(api, entity, project, segment, final_step, nproc, global_batch, le
             row.get(prefix + "validation_metrics/num_sequences") == windows,
             "Validation did not use all validation windows.",
         )
-        require(math.isfinite(row[loss_names[2]]), "Validation loss is not finite.")
+        for name in loss_names[2:]:
+            value = row.get(name)
+            require(isinstance(value, (int, float)) and math.isfinite(value),
+                    f"Missing or nonfinite {name} at step {step}.")
+        val = prefix + "validation_metrics/"
+        if "validation_metrics/loss_fixed" in keys:
+            require(row.get(val + "seq_len_fixed") == fixed_length, "Incorrect fixed length.")
+            require(row[val + "loss"] == row[val + "loss_fixed"], "Legacy loss differs from fixed.")
+        if "validation_metrics/loss_aligned" in keys:
+            length = lengths[step - 1]
+            count = (windows * math.ceil(fixed_length / length) if length <= fixed_length
+                     else math.ceil(windows * fixed_length / length))
+            require(row.get(val + "seq_len_aligned") == length,
+                    f"Validation length does not match update {step}.")
+            require(row.get(val + "evaluated_tokens_aligned") == targets,
+                    "Aligned validation used a different token budget.")
+            require(row.get(val + "num_sequences_aligned") == count,
+                    "Incorrect aligned sequence count.")
+            if length == fixed_length:
+                require(row[val + "loss_fixed"] == row[val + "loss_aligned"],
+                        "Losses differ at the same length.")
     return {
         "run_id": run_id,
         "url": run.url,
@@ -209,7 +242,9 @@ def main():
         for index, segment in enumerate(segments):
             end = segments[index + 1]["resume_step"] if index + 1 < len(segments) else 8
             records.append(
-                check_run(api, args.entity, args.project, segment, end, acceptance["nproc"], global_batch, lengths, windows, targets)
+                check_run(api, args.entity, args.project, segment, end, acceptance["nproc"],
+                          global_batch, lengths, validation, fixed["validator.freq"],
+                          fixed.get("validator.length_mode"))
             )
         result["cases"][case] = records
     reference = result["cases"]["uninterrupted"][0]["loss_by_step"]
@@ -225,9 +260,9 @@ def main():
         validation_losses[case] = {}
         for segment in segments:
             for row in segment["validation_rows"]:
-                keys = [key for key in row if key.endswith("validation_metrics/loss")]
-                require(len(keys) == 1, "Expected one validation loss metric.")
-                validation_losses[case][row["_step"]] = row[keys[0]]
+                validation_losses[case][row["_step"]] = {
+                    key: value for key, value in row.items() if "validation_metrics/loss" in key
+                }
     require(
         validation_losses["uninterrupted"] == validation_losses["recovered"],
         "Uninterrupted and recovered validation losses differ.",

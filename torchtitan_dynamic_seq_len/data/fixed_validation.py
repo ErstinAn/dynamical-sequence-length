@@ -23,6 +23,7 @@ from torchtitan.components.validate import Validator
 from torchtitan.tools.logging import logger
 
 from torchtitan_dynamic_seq_len.assets import digest as file_sha256
+from torchtitan_dynamic_seq_len.data.packed_documents import PACKING_PROTOCOL
 
 ARRAY_NAMES = ("input", "labels", "positions")
 
@@ -155,6 +156,74 @@ class FrozenValidationArtifact:
                 raise ValueError("Packed validation position exceeds capacity")
         self.token_budget = token_budget
 
+    def aligned_count(self, length: int) -> int:
+        """Count real windows before any padding needed to balance DP ranks."""
+        fixed = self.manifest["sequence_length"]
+        if length <= 0:
+            raise ValueError("Aligned validation length must be positive")
+        if length <= fixed:
+            return self.num_sequences * math.ceil(fixed / length)
+        return math.ceil(self.num_sequences * fixed / length)
+
+    def _continuations(self) -> np.ndarray:
+        """A valid lookahead links neighbors only in the original packed stream."""
+        links = np.zeros(self.num_sequences, dtype=bool)
+        if self.manifest.get("packing_protocol") != PACKING_PROTOCOL:
+            return links
+        sampling = self.manifest["sampling"]
+        if sampling["kind"] == "stream_prefix":
+            links[1:] = True
+        elif sampling["kind"] == "uniform_sequences_without_replacement":
+            links[1:] = np.diff(sampling["selected_sequence_ids"]) == 1
+        previous = self.arrays["labels"][:-1, -1]
+        links[1:] &= previous != IGNORE_INDEX
+        if np.any(links[1:] & (previous != self.arrays["input"][1:, 0])):
+            raise ValueError("Inconsistent lookahead between consecutive validation windows")
+        return links
+
+    def aligned_batches(
+        self, length: int, *, dp_world_size: int, dp_rank: int, local_batch_size: int
+    ) -> Iterator[tuple[dict[str, torch.Tensor], torch.Tensor]]:
+        """Re-window the same targets without re-tokenizing or shifting labels again."""
+        count = self.aligned_count(length)
+        fixed = self.manifest["sequence_length"]
+        pieces = math.ceil(fixed / length)
+        source = {key: array.reshape(-1) for key, array in self.arrays.items()}
+        links = self._continuations() if length > fixed else None
+        offsets = np.arange(length, dtype=np.int64)
+        # Partition globally so changing the DP degree cannot change the context.
+        # Extra rows on the last rank(s) have only ignored labels.
+        padded = math.ceil(count / dp_world_size) * dp_world_size
+        for batch in sequence_batches(padded, dp_world_size, dp_rank, local_batch_size):
+            shape = (batch.stop - batch.start, length)
+            inputs = np.zeros(shape, dtype=np.int64)
+            labels = np.full(shape, IGNORE_INDEX, dtype=np.int64)
+            positions = np.broadcast_to(offsets, shape).copy()
+            for row, index in enumerate(range(batch.start, min(batch.stop, count))):
+                if length <= fixed:
+                    # A short final piece stays within its parent frozen window.
+                    parent, piece = divmod(index, pieces)
+                    start = parent * fixed + piece * length
+                    stop = min(start + length, (parent + 1) * fixed)
+                else:
+                    start = index * length
+                    stop = min(start + length, self.num_sequences * fixed)
+                size = stop - start
+                inputs[row, :size] = source["input"][start:stop]
+                labels[row, :size] = source["labels"][start:stop]
+                resets = source["positions"][start:stop] == 0
+                if links is not None:
+                    for parent in range(start // fixed + 1, (stop - 1) // fixed + 1):
+                        resets[parent * fixed - start] = not links[parent]
+                # Each new window, true document boundary and padding region starts at 0.
+                pos = offsets[:size]
+                positions[row, :size] = pos - np.maximum.accumulate(np.where(resets, pos, 0))
+                positions[row, size:] = offsets[:length - size]
+            yield {
+                "input": torch.from_numpy(inputs),
+                "positions": torch.from_numpy(positions),
+            }, torch.from_numpy(labels)
+
     def batches(
         self, *, dp_world_size: int, dp_rank: int, local_batch_size: int
     ) -> Iterator[tuple[dict[str, torch.Tensor], torch.Tensor]]:
@@ -271,7 +340,10 @@ class FixedBudgetValidator(Validator):
         with scope(metrics) if scope else nullcontext():
             return self._validate(model_parts, step, **kwargs)
 
-    def _validate(self, model_parts: list[torch.nn.Module], step: int, *, extra_metrics=None) -> None:
+    def _validate(
+        self, model_parts: list[torch.nn.Module], step: int, *,
+        extra_metrics=None, aligned_length: int | None = None,
+    ) -> None:
         if self.config.token_budget == 0:
             return super().validate(model_parts, step)
         if len(model_parts) != 1:
@@ -293,61 +365,88 @@ class FixedBudgetValidator(Validator):
 
         # Preserve even intentionally mixed train/eval states of child modules.
         training_states = [(module, module.training) for module in model.modules()]
-        local_totals = torch.zeros(2, dtype=torch.float64, device=device)
-        forwards = 0
         try:
             model.eval()
-            for input_dict, labels in self.artifact.batches(
+            batch_args = dict(
                 dp_world_size=self.dp_world_size,
                 dp_rank=self.dp_rank,
                 local_batch_size=self.config.eval_local_batch_size,
-            ):
-                input_dict = {key: value.to(device) for key, value in input_dict.items()}
-                labels = labels.to(device)
-                local_count = (labels != IGNORE_INDEX).sum()
-                self.metrics_processor.ntokens_since_last_log += labels.numel()
-                inputs, labels, extra_kwargs = self.post_dataloading_process(
-                    input_dict, labels, model_parts
+            )
+            fixed = self._measure(model_parts, self.artifact.batches(**batch_args))
+            loss, tokens, forwards = fixed
+            result = dict(
+                loss_fixed=loss,
+                seq_len_fixed=self.seq_len,
+                evaluated_tokens=tokens,
+                num_sequences=self.artifact.num_sequences,
+                forwards_per_rank=forwards,
+                eval_local_batch_size=self.config.eval_local_batch_size,
+            )
+            if aligned_length is not None:
+                aligned = fixed
+                if aligned_length != self.seq_len:
+                    batches = self.artifact.aligned_batches(aligned_length, **batch_args)
+                    aligned = self._measure(model_parts, batches)
+                aligned_loss, aligned_tokens, aligned_forwards = aligned
+                result.update(
+                    loss_aligned=aligned_loss,
+                    seq_len_aligned=aligned_length,
+                    evaluated_tokens_aligned=aligned_tokens,
+                    num_sequences_aligned=self.artifact.aligned_count(aligned_length),
+                    forwards_per_rank_aligned=aligned_forwards,
                 )
-                with self.validation_context():
-                    predictions = model(inputs, **extra_kwargs)
-                    # Omitting global_valid_tokens requests the unnormalized NLL
-                    # sum, including for TorchTitan's ChunkedLossWrapper.
-                    loss_sum, _ = self.loss_fn(predictions, labels)
-                local_totals[0] += loss_sum.detach().to(dtype=torch.float64)
-                local_totals[1] += local_count.to(dtype=torch.float64)
-                forwards += 1
-                del predictions, loss_sum
-            if self.dp_world_size > 1:
-                dist.all_reduce(local_totals, op=dist.ReduceOp.SUM, group=self._dp_group)
-            if not torch.isfinite(local_totals).all():
-                raise FloatingPointError("Non-finite fixed validation NLL/token total")
-            actual_tokens = int(local_totals[1].item())
-            if actual_tokens != self.config.token_budget:
-                raise ValueError(
-                    f"Validation evaluated {actual_tokens} tokens, expected {self.config.token_budget}"
+                logger.info(
+                    "Validation step %d: loss_fixed=%.6f (length %d), "
+                    "loss_aligned=%.6f (length %d), %d targets each",
+                    step, loss, self.seq_len, aligned_loss, aligned_length, tokens,
                 )
-            loss = (local_totals[0] / local_totals[1]).item()
-            self.last_result = {
-                "loss": loss,
-                "evaluated_tokens": actual_tokens,
-                "num_sequences": self.artifact.num_sequences,
-                "forwards_per_rank": forwards,
-                "eval_local_batch_size": self.config.eval_local_batch_size,
-                "dp_world_size": self.dp_world_size,
-                "manifest_sha256": self.artifact.manifest_sha256,
-            }
+            self.last_result = dict(
+                **result, loss=loss, dp_world_size=self.dp_world_size,
+                manifest_sha256=self.artifact.manifest_sha256,
+            )
+            # A single logger call keeps both losses on the same step and progress axis.
             self.metrics_processor.log_validation(
                 loss=loss,
                 step=step,
                 extra_metrics={
                     **(extra_metrics or {}),
-                    "validation_metrics/evaluated_tokens": actual_tokens,
-                    "validation_metrics/num_sequences": self.artifact.num_sequences,
-                    "validation_metrics/forwards_per_rank": forwards,
-                    "validation_metrics/eval_local_batch_size": self.config.eval_local_batch_size,
+                    **{f"validation_metrics/{key}": value for key, value in result.items()},
                 },
             )
         finally:
             for module, was_training in training_states:
                 module.training = was_training
+
+    def _measure(self, model_parts, batches) -> tuple[float, int, int]:
+        model = model_parts[0]
+        device = next(model.parameters()).device
+        local_totals = torch.zeros(2, dtype=torch.float64, device=device)
+        forwards = 0
+        for input_dict, labels in batches:
+            input_dict = {key: value.to(device) for key, value in input_dict.items()}
+            labels = labels.to(device)
+            local_count = (labels != IGNORE_INDEX).sum()
+            self.metrics_processor.ntokens_since_last_log += labels.numel()
+            inputs, labels, extra_kwargs = self.post_dataloading_process(
+                input_dict, labels, model_parts
+            )
+            with self.validation_context():
+                predictions = model(inputs, **extra_kwargs)
+                # Omitting global_valid_tokens requests the unnormalized NLL
+                # sum, including for TorchTitan's ChunkedLossWrapper.
+                loss_sum, _ = self.loss_fn(predictions, labels)
+            local_totals[0] += loss_sum.detach().to(dtype=torch.float64)
+            local_totals[1] += local_count.to(dtype=torch.float64)
+            forwards += 1
+            del predictions, loss_sum
+        if self.dp_world_size > 1:
+            dist.all_reduce(local_totals, op=dist.ReduceOp.SUM, group=self._dp_group)
+        if not torch.isfinite(local_totals).all():
+            raise FloatingPointError("Non-finite validation NLL/token total")
+        actual_tokens = int(local_totals[1].item())
+        if actual_tokens != self.config.token_budget:
+            raise ValueError(
+                f"Validation evaluated {actual_tokens} tokens, expected {self.config.token_budget}"
+            )
+        loss = (local_totals[0] / local_totals[1]).item()
+        return loss, actual_tokens, forwards

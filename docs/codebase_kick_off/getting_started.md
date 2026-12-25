@@ -63,8 +63,10 @@ a pinned Hub revision for reproducibility. For gated models, obtain access first
 authenticate privately before preparation.
 
 The default dry run plans 8 steps and 7,680 nominal tokens. It changes the length every
-two steps from 64 to 128, 256 and 512. The global batch is four. Validation uses eight
-packed windows of length 256. Ignored boundary labels reduce the prediction target count.
+two steps from 64 to 128, 256 and 512. The global batch is four. At every step the
+smoke compares eight fixed windows of length 256 with the same targets at the
+training length. Both losses must agree at steps 5 and 6. The
+[validation guide](../formal_training.md#validation-lengths) describes both metrics.
 
 ## Submit and verify the allocation
 

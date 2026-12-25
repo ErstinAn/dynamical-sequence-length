@@ -43,9 +43,10 @@ def main():
     if args.assets:
         env["DYNAMIC_SEQ_LEN_ASSETS"] = str(args.assets.resolve())
     lengths = original["fixed"]["seq_len_scheduler.lengths"]
+    freq = original["fixed"]["validator.freq"]
     if (len(lengths) != 4 or original["fixed"]["seq_len_scheduler.boundaries"] != [2, 4, 6]
-            or original["fixed"]["validator.freq"] != 8 or not original["fixed"]["smoke_test"]):
-        parser.error("Smoke needs four two-step stages and validator.freq=8")
+            or type(freq) is not int or freq <= 0 or 8 % freq or not original["fixed"]["smoke_test"]):
+        parser.error("Smoke needs four two-step stages and validator.freq dividing 8")
     if args.probe and args.profile is None:
         args.profile = args.output / "profile.json"
     if args.probe:
