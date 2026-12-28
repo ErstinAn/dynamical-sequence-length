@@ -1,0 +1,46 @@
+{
+  "name": "track1_sl_only",
+  "lr_scheduler_mode": "two_stage_cosine",
+  "stages": [
+    {
+      "start": 0,
+      "end": 4152,
+      "length": 29440,
+      "batch": 48,
+      "micro_bs": 3
+    },
+    {
+      "start": 4152,
+      "end": 7171,
+      "length": 57344,
+      "batch": 48,
+      "micro_bs": 1
+    },
+    {
+      "start": 7171,
+      "end": 8000,
+      "length": 65536,
+      "batch": 48,
+      "micro_bs": 1
+    }
+  ],
+  "mode": "flops",
+  "reference_budget": 735133336892080128000,
+  "effective_budget": 732964993401014452224,
+  "utilization_pct": "99.70504078889514496618773672",
+  "tokens": 16784916480,
+  "flops": 732964993401014452224,
+  "steps": 8000,
+  "milestones": {
+    "1542": 10,
+    "3084": 20,
+    "4323": 30,
+    "4877": 40,
+    "5431": 50,
+    "5985": 60,
+    "6540": 70,
+    "7094": 80,
+    "7555": 90,
+    "8000": 100
+  }
+}

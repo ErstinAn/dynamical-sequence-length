@@ -1,0 +1,46 @@
+{
+  "name": "track2_fixed_tps",
+  "lr_scheduler_mode": "single_cosine",
+  "stages": [
+    {
+      "start": 0,
+      "end": 1686,
+      "length": 16384,
+      "batch": 128,
+      "micro_bs": 8
+    },
+    {
+      "start": 1686,
+      "end": 3157,
+      "length": 32768,
+      "batch": 64,
+      "micro_bs": 4
+    },
+    {
+      "start": 3157,
+      "end": 8000,
+      "length": 65536,
+      "batch": 32,
+      "micro_bs": 2
+    }
+  ],
+  "mode": "flops",
+  "reference_budget": 735133336892080128000,
+  "effective_budget": 735133336892080128000,
+  "utilization_pct": "100",
+  "tokens": 16777216000,
+  "flops": 735133336892080128000,
+  "steps": 8000,
+  "milestones": {
+    "1303": 10,
+    "2386": 20,
+    "3306": 30,
+    "3977": 40,
+    "4648": 50,
+    "5318": 60,
+    "5989": 70,
+    "6659": 80,
+    "7330": 90,
+    "8000": 100
+  }
+}

@@ -1,0 +1,25 @@
+schedule: ../schedules/track2_joint.json
+bundle: /scratch/jhu/sma76/ext-kang/mid_training_assets/bundle
+seed: 123
+lr_scheduler_mode: single_cosine
+rope_theta: 5000000
+stage_transitions: []
+reset_optimizer_on_transition: false
+save_step_zero: false
+peak_lr: 2.0e-05
+betas:
+- 0.9
+- 0.95
+eps: 1.0e-08
+weight_decay: 0.1
+clip: 1.0
+dp_replicate: 2
+dp_shard: 8
+context_parallel_degree: 1
+micro_bs: 1
+attention: flex
+activation_checkpoint: full
+validation_interval: 400
+wandb: online
+entity: dynamic_seq_length
+project: smollm3-long-context-cpt
