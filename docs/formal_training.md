@@ -116,9 +116,10 @@ sbatch "${site[@]}" cluster/run.sbatch scripts/train.py --resume-dir "$RUN_DIR"
 
 Resume restores optimizer, data cursor, progress and scheduler state. The original
 HF weights are only used for the initial start. Keep the old checkout for runs made
-before the portable branch. For evaluation alone copy the complete DCP step folder
-including .metadata, the parent run's command.txt and experiment.yaml, and the paired
-tokenizer files. See [RULER](../scripts/ruler/README.md).
+before the portable branch. [RULER](../scripts/ruler/README.md) accepts Hugging Face
+models and SmolLM3 distributed checkpoints from `scripts/Mid-training/` with
+`progress_milestone.json`. It cannot read the distributed checkpoints from
+`scripts/train.py` directly.
 
 ## Gradient measurements
 

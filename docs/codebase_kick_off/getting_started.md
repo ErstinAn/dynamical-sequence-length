@@ -107,5 +107,7 @@ python scripts/check_smoke_wandb.py --acceptance "$ATTEMPT/acceptance.json" \
 Check that both runs saved full checkpoints at steps 2, 4, 6 and 8. The recovered run
 stops after step 4 and resumes in a fresh process. Require exact state equality in
 `checkpoint_comparison.json` and a passed W&B report. Retry the W&B read if history
-is still syncing. Check [RULER](../../scripts/ruler/README.md) for evaluation and
-[formal training](../formal_training.md) for longer runs.
+is still syncing. See [formal training](../formal_training.md) for longer runs.
+[RULER](../../scripts/ruler/README.md) supports Hugging Face models and SmolLM3
+checkpoints from `scripts/Mid-training/`. The distributed checkpoints from this
+`scripts/train.py` smoke test are incompatible with the evaluator.

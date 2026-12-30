@@ -1,66 +1,82 @@
 #!/usr/bin/env bash
-# RULER evaluation over a checkpoint list on one machine, for any job scheduler (or none).
-# One process per visible GPU; checkpoints are spread round-robin over all GPUs of all jobs.
-# A rerun skips finished checkpoints (DONE files), so resubmit the same command after a time limit.
-#
-# Usage: scripts/ruler/run_eval.sh CHECKPOINT_LIST TOKENIZER_DIR OUT_DIR DATA_DIR [DATA_DIR ...]
-# Environment:
-#   RULER_ROOT   from setup_ruler.sh (required)
-#   EVAL_PYTHON  Python with torch + torchtitan (default: python)
-#   NUM_GPUS     GPUs to use (default: from CUDA_VISIBLE_DEVICES, else nvidia-smi -L)
-#   NODE_RANK, NUM_NODES   to split one list over several jobs or nodes with the same NUM_GPUS
-#                (default 0 and 1). Each job evaluates its share, then writes the summary of
-#                what is done so far; the job that finishes last writes the full summary.
-#
-# A scheduler wrapper only needs to set these variables and call this script
-# (see run_eval.sbatch for Slurm).
+# Launch one worker per visible GPU (supports any GPU count: 1, 2, 4, 8, or multi-node 16+).
+# For multi-node / Slurm job arrays, set NODE_RANK (0..NUM_NODES-1) and NUM_NODES (same GPU count
+# per node); SLURM_ARRAY_TASK_ID and SLURM_ARRAY_TASK_COUNT are detected automatically.
 set -euo pipefail
-: "${RULER_ROOT:?Set RULER_ROOT (see setup_ruler.sh)}"
-REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-EVAL_PYTHON="${EVAL_PYTHON:-python}"
-RULER_DIR="$RULER_ROOT/RULER"
-DATA_VENV="$RULER_ROOT/venv-data"
-LIST="${1:?checkpoint list}"; TOKENIZER="${2:?tokenizer folder}"; OUT="${3:?output folder}"; shift 3
-[[ $# -ge 1 ]] || { echo "Pass at least one data folder" >&2; exit 2; }
-DATA_DIRS=("$@")
-NODE_RANK="${NODE_RANK:-0}"; NUM_NODES="${NUM_NODES:-1}"
-
-# GPU ids as this process sees them. Each worker gets one of them as its CUDA_VISIBLE_DEVICES.
-if [[ -n "${CUDA_VISIBLE_DEVICES:-}" ]]; then
-    IFS=',' read -r -a GPUS <<< "$CUDA_VISIBLE_DEVICES"
+here=$(cd "$(dirname "$0")" && pwd)
+py=${EVAL_PYTHON:-python}
+out=
+args=()
+for ((i=1;i<=$#;i++)); do
+    if [[ ${!i} == --out_dir ]]; then
+        ((i+=1))
+        out=${!i}
+    fi
+done
+[[ -n "$out" ]] || { echo "Specify --out_dir PATH" >&2; exit 2; }
+if [[ ${CUDA_VISIBLE_DEVICES+x} ]]; then
+    if [[ -z $CUDA_VISIBLE_DEVICES || $CUDA_VISIBLE_DEVICES == *, || $CUDA_VISIBLE_DEVICES =~ [[:space:]] ]]; then
+        echo "CUDA_VISIBLE_DEVICES is empty or contains an invalid device entry" >&2
+        exit 2
+    fi
+    IFS=, read -r -a devices <<< "$CUDA_VISIBLE_DEVICES"
 else
-    mapfile -t GPUS < <(nvidia-smi -L | sed -n 's/^GPU \([0-9]*\):.*/\1/p')
+    mapfile -t devices < <(nvidia-smi --query-gpu=index --format=csv,noheader)
 fi
-NGPU="${NUM_GPUS:-${#GPUS[@]}}"
-(( NGPU >= 1 && NGPU <= ${#GPUS[@]} )) || { echo "No usable GPUs (found ${#GPUS[@]}, NUM_GPUS=${NUM_GPUS:-})" >&2; exit 2; }
-
-export PYTHONNOUSERSITE=1 TOKENIZERS_PARALLELISM=false
-export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-${TMPDIR:-/tmp}/ruler-inductor-$USER-$NODE_RANK}"
-mkdir -p "$OUT/logs"
-cd "$REPO"
-echo "Job $NODE_RANK of $NUM_NODES, GPUs: ${GPUS[*]:0:$NGPU}"
-nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
-
+declare -A seen=()
+for device in "${devices[@]}"; do
+    if [[ ! $device =~ ^(0|[1-9][0-9]*|GPU-[a-fA-F0-9-]+|MIG-(GPU-)?[a-fA-F0-9-]+(/[0-9]+/[0-9]+)?)$ ]]; then
+        echo "Invalid or disabled CUDA_VISIBLE_DEVICES entry '$device'" >&2
+        exit 2
+    fi
+    if [[ -n ${seen[${device,,}]+x} ]]; then
+        echo "Duplicate device in CUDA_VISIBLE_DEVICES '$device'" >&2
+        exit 2
+    fi
+    seen[${device,,}]=1
+done
+n=${NUM_GPUS:-${#devices[@]}}
+[[ $n =~ ^[1-9][0-9]*$ ]] && ((n<=${#devices[@]})) || { echo "Invalid GPU count: NUM_GPUS=$n, visible=${#devices[@]}" >&2; exit 2; }
+node_rank=${NODE_RANK:-${SLURM_ARRAY_TASK_ID:-0}}
+num_nodes=${NUM_NODES:-${SLURM_ARRAY_TASK_COUNT:-1}}
+((num_nodes>=1 && node_rank>=0 && node_rank<num_nodes)) || {
+    echo "Invalid node rank/count: NODE_RANK=$node_rank, NUM_NODES=$num_nodes" >&2; exit 2; }
+total_shards=$((num_nodes * n))
+export TOKENIZERS_PARALLELISM=false PYTHONUNBUFFERED=1
+logs=${RULER_LOG_DIR:-$out/logs}
+mkdir -p "$logs" "$out"
 pids=()
-for ((i = 0; i < NGPU; i++)); do
-    shard=$((NODE_RANK * NGPU + i))
-    CUDA_VISIBLE_DEVICES="${GPUS[$i]}" "$EVAL_PYTHON" scripts/ruler/ruler_eval.py \
-        --checkpoint_list "$LIST" --tokenizer "$TOKENIZER" --data_dirs "${DATA_DIRS[@]}" \
-        --ruler_dir "$RULER_DIR" --out_dir "$OUT" --shard "$shard" --num_shards $((NUM_NODES * NGPU)) \
-        > "$OUT/logs/shard$shard.log" 2>&1 &
+shards=()
+for ((i=0;i<n;i++)); do
+    shard=$((node_rank * n + i))
+    shards+=("$shard")
+    CUDA_VISIBLE_DEVICES=${devices[i]} "$py" "$here/ruler_eval.py" "$@" --shard "$shard" --num_shards "$total_shards" \
+        > "$logs/shard$shard.log" 2>&1 &
     pids+=($!)
 done
-status=0
-for pid in "${pids[@]}"; do wait "$pid" || status=1; done
-grep -h "^\[done\]" "$OUT"/logs/shard*.log || true
-
-# Cross-check: RULER's own evaluate.py on every finished RULER-format folder without a result.
-for d in "$OUT"/checkpoints/*/seq*/ruler_format/; do
-    [[ -d "$d" && -f "$d/../../DONE" ]] || continue
-    compgen -G "$d/summary*.csv" > /dev/null && continue
-    (cd "$RULER_DIR/scripts/eval" && NLTK_DATA="$RULER_ROOT/nltk_data" \
-        PYTHONPATH="$REPO/scripts/ruler/nemo_shim" "$DATA_VENV/bin/python" evaluate.py \
-        --data_dir "$d" --benchmark synthetic > "$d/evaluate.log" 2>&1) || echo "evaluate.py failed in $d"
-done
-"$EVAL_PYTHON" scripts/ruler/summarize.py "$OUT" --checkpoint_list "$LIST"
-exit $status
+failed=0
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+if ((failed)); then
+    for s in "${shards[@]}"; do
+        [[ -f "$logs/shard$s.log" ]] && tail -n 20 "$logs/shard$s.log" >&2
+    done
+    exit 1
+fi
+if [[ ${RULER_FULL:-0} == 1 ]]; then args+=(--require_full); fi
+if ((num_nodes > 1)); then
+    echo "Node $node_rank/$num_nodes finished shards (${shards[*]} of $total_shards)."
+    printf 'After all nodes finish, run'
+    printf ' %q' "$py" "$here/summarize.py" "$out" "${args[@]}"
+    printf '\n'
+    exit 0
+fi
+if [[ ${RULER_OFFICIAL:-0} == 1 ]]; then
+    : "${RULER_ROOT:?Set RULER_ROOT for NVIDIA cross-check}"
+    for folder in "$out"/checkpoints/*/seq*/ruler_format; do
+        NLTK_DATA="$RULER_ROOT/nltk_data" PYTHONPATH="$here/nemo_shim" \
+            "$RULER_ROOT/venv-data/bin/python" "$RULER_ROOT/RULER/scripts/eval/evaluate.py" \
+            --data_dir "$folder" --benchmark synthetic
+    done
+    args+=(--official)
+fi
+exec "$py" "$here/summarize.py" "$out" "${args[@]}"

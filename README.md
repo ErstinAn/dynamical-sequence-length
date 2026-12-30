@@ -7,7 +7,9 @@ and checks that restoring step 4 produces exactly the same step 8 as uninterrupt
 1. Follow the [setup and Slurm guide](docs/codebase_kick_off/getting_started.md).
 2. Edit [the experiment YAML](configs/smoke.yaml) to select a model, corpus and validation split.
 3. Use [formal training](docs/formal_training.md) for token or FLOPs budgets and resume.
-4. Run [RULER](scripts/ruler/README.md) on the saved distributed checkpoints.
+4. Use [RULER](scripts/ruler/README.md) for Hugging Face models and SmolLM3
+   checkpoints from `scripts/Mid-training/`. The evaluator cannot load the
+   distributed checkpoints from `scripts/train.py` directly.
 
 ## Boundaries and supported models
 
